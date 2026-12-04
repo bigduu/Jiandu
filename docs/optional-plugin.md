@@ -59,7 +59,7 @@ trusted host to provide `_meta["io.github.bigduu.jiandu/context"]` on each
 For a dedicated process whose host cannot send this metadata, the host can
 explicitly configure optional `--project-id` and `--session-id` defaults.
 Never ask the model to invent an identity or move Project facts to Global to
-bypass missing authority. See the [host context contract](design/mcp-call-context.md).
+bypass missing authority. See the [host context implementation](../crates/jiandu-mcp/src/context.rs).
 Stdio MCP is the CLI's default mode: use `--data-dir` directly, without a `mcp`
 subcommand. The copyable baseline configuration grants no Project or Session
 identity. A host must derive the data root from its active native memory store,
