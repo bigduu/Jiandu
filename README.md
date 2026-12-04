@@ -134,7 +134,7 @@ index; the agent should run `rebuild` for that scope and query again.
 | `0.3.3` | Shared memory over stdio MCP, Dream snapshots, Bamboo import, read-only console, and per-call Project and Session identity. |
 | `main` | Build from source for changes after the latest release. |
 
-Rust 1.95 or newer is required to build. [2026-10-03 audit](docs/readme-audit.md).
+The minimum Rust version for source builds is in [Cargo.toml](Cargo.toml#L8).
 
 Jiandu owns one authoritative data root, normally `~/.jiandu`. Bamboo native
 memory and every MCP client must use that same Jiandu-owned root after cutover;
