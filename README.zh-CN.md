@@ -17,7 +17,7 @@
 
 <p align="center"><img src="docs/demos/memory-console.gif" alt="简牍在演示项目中搜索发布清单并打开保存的记忆。" width="720"></p>
 
-[静态图片](docs/demos/memory-console.png) · [复现 MCP 写入和浏览器查询](docs/demos/reproduction.md)
+[静态图片](docs/demos/memory-console.png) · [MCP 示例数据脚本](docs/demos/seed-memory-demo.py) · [浏览器录制脚本](docs/demos/record-console.cjs)
 
 这是在 Linux Chromium 中真实录制的只读控制台（**v0.3.0** 已包含）。录制前通过真实的
 stdio MCP 写入了一条明确标注的演示记忆。浏览器只是搜索并打开它，不写入记忆，也不运行模型。
@@ -239,8 +239,8 @@ cargo build --release --locked -p jiandu-mcp --bin jiandu
 拒绝，而不是退回默认值。不支持这种元数据的客户端可以使用全局记忆或这些固定默认值。
 
 Rust 宿主可以构造 `MemoryExecutionContext::default()`，并使用
-`MemoryServer::execute_with_context` 为每次调用提供可信上下文。解析规则、权限和兼容性细节见
-[逐次调用身份设计](docs/design/mcp-call-context.md)。共享项目记忆的 agent 使用同一个数据目录和
+`MemoryServer::execute_with_context` 为每次调用提供可信上下文。身份解析和权限见
+[逐次调用上下文源码](crates/jiandu-mcp/src/context.rs)与[测试](crates/jiandu-mcp/tests/call_context.rs)。共享项目记忆的 agent 使用同一个数据目录和
 同一个项目身份。先查询再写入，持久条目保持简洁，永远不要直接编辑简牍的数据文件。
 
 ## 本地控制台
@@ -262,7 +262,7 @@ jiandu ui --data-dir /absolute/path/to/.jiandu --port 9123
 控制台使用现有的 MemoryStore 和内置资源，不需要单独的前端构建或 agent 运行时。它不会写入记录、
 访问信号、索引、会话状态或 Dream 快照。索引缺失或无效时仍然可以用空查询浏览；需要时请通过已授权
 的 memory 工具重建。这个版本没有编辑、重建或生成 Dream 的控件。Project 入口列出正式登记的项目。
-见[控制台设计](docs/design/local-console.md)。
+见[控制台实现](crates/jiandu-mcp/src/ui.rs)和[集成测试](crates/jiandu-mcp/tests/local_console.rs)。
 
 ## 持久记忆修订
 

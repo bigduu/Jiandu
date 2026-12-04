@@ -79,6 +79,9 @@ class PluginPackageTests(unittest.TestCase):
             guide = bundle.extractfile("README.md").read().decode("utf-8")
         self.assertIn("https://github.com/bigduu/Jiandu/blob/v" + self.version + "/plugin/signing-key.pub", guide)
         self.assertNotIn("](../plugin/signing-key.pub)", guide)
+        context_url = f"https://github.com/bigduu/Jiandu/blob/v{self.version}/crates/jiandu-mcp/src/context.rs"
+        self.assertIn(f"]({context_url})", guide)
+        self.assertNotIn("](../crates/jiandu-mcp/src/context.rs)", guide)
         first = {path.name: path.read_bytes() for path in self.output.iterdir()}
         producer.assemble(self.artifacts, self.output, self.version)
         self.assertEqual(first, {path.name: path.read_bytes() for path in self.output.iterdir()})

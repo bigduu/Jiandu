@@ -22,7 +22,7 @@ local files.
 
 <p align="center"><img src="docs/demos/memory-console.gif" alt="Jiandu searches a demo project for a release checklist and opens the saved memory." width="720"></p>
 
-[Static image](docs/demos/memory-console.png) · [Reproduce the MCP write and browser lookup](docs/demos/reproduction.md)
+[Static image](docs/demos/memory-console.png) · [MCP seed script](docs/demos/seed-memory-demo.py) · [Browser recording script](docs/demos/record-console.cjs)
 
 Real Linux Chromium capture of the read-only console (ships in **v0.3.0**). The
 clearly labelled demo memory was written through actual stdio MCP before
@@ -280,8 +280,8 @@ memory or those fixed defaults.
 
 Rust hosts can construct `MemoryExecutionContext::default()` and use
 `MemoryServer::execute_with_context` to provide a trusted context per invocation.
-See the [per-call identity design](docs/design/mcp-call-context.md) for resolution,
-authority, and compatibility details. Agents sharing Project memory use the
+See [context resolution](crates/jiandu-mcp/src/context.rs) and
+[call context tests](crates/jiandu-mcp/tests/call_context.rs). Agents sharing Project memory use the
 same data directory and Project identity. Query before writing, keep durable
 items concise, and never edit Jiandu's data files directly.
 
@@ -311,7 +311,7 @@ signals, indexes, Session state or Dream snapshots. A missing/invalid index
 still permits blank-query browsing; rebuild it through the existing authorized
 memory tool when needed. This version has no edit, rebuild or Dream-generation
 controls. The Project picker lists first-class Projects.
-See the [console design](docs/design/local-console.md).
+See the [console implementation](crates/jiandu-mcp/src/ui.rs) and [integration tests](crates/jiandu-mcp/tests/local_console.rs).
 
 ## Durable memory revisions
 
