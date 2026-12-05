@@ -24,6 +24,7 @@ class SourceDocumentationTest(unittest.TestCase):
         self.git("init", "-q")
         self.git("config", "core.autocrlf", "false")
         self.add("README.md", "Project entry point\n")
+        self.add("AGENTS.md", "Work in an isolated checkout.\n")
         self.add("docs/legacy-plan.md", "Existing prose\n")
         self.base = self.save()
 
@@ -64,12 +65,26 @@ class SourceDocumentationTest(unittest.TestCase):
 
     def test_owning_inputs_contributor_controls_assets_and_legal_are_admitted(self):
         for name in (*OWNED_FIXTURES, ".github/ISSUE_TEMPLATE/bug.md",
-                     "docs/evidence/schema.json", "assets/demo.png", "vendor/lib/LICENSE.txt",
-                     "feature/AGENTS.md"):
+                     "docs/evidence/schema.json", "assets/demo.png", "vendor/lib/LICENSE.txt"):
             self.add(name)
         self.save()
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_context_budget_and_new_agent_instruction_paths(self):
+        self.add("AGENTS.md", "界" * 100)
+        self.add("CLAUDE.md", "@AGENTS.md")
+        self.add(".cursor/rules/local.mdc")
+        self.add(".cursorrules")
+        self.add(".agents/skills/extra/SKILL.md")
+        self.add("feature/AGENTS.md")
+        self.save()
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("AGENTS.md is 300 bytes", result.stderr)
+        for name in ("CLAUDE.md", ".cursor/rules/local.mdc", ".cursorrules",
+                     ".agents/skills/extra/SKILL.md", "feature/AGENTS.md"):
+            self.assertIn(repr(name), result.stderr)
 
     def test_renamed_or_copied_prose_uses_the_destination(self):
         (self.repo / "docs/legacy-plan.md").rename(self.repo / "docs/new-plan.md")
