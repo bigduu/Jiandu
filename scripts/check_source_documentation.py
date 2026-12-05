@@ -10,7 +10,7 @@ import sys
 
 
 PROSE_SUFFIXES = frozenset({
-    ".adoc", ".asciidoc", ".doc", ".docx", ".markdown", ".md", ".mdown",
+    ".adoc", ".asciidoc", ".doc", ".docx", ".markdown", ".md", ".mdc", ".mdown",
     ".mdwn", ".mdx", ".mkd", ".mkdn", ".odt", ".org", ".pdf", ".rst",
     ".rtf", ".text", ".txt", ".wiki",
 })
@@ -26,7 +26,7 @@ LEGAL_NAMES = frozenset({
     "NOTICE", "THIRD_PARTY_NOTICES",
 })
 ROOT_CONTROLS = frozenset({
-    "CHANGELOG.md", "CODE_OF_CONDUCT.md", "CONTRIBUTING.md", "README",
+    "AGENTS.md", "CHANGELOG.md", "CODE_OF_CONDUCT.md", "CONTRIBUTING.md", "README",
     "README.md", "README.zh-CN.md", "SECURITY.md", "SUPPORT.md",
     ".github/CODE_OF_CONDUCT.md", ".github/CONTRIBUTING.md",
     ".github/pull_request_template.md", ".github/SECURITY.md", ".github/SUPPORT.md",
@@ -40,6 +40,7 @@ OWNED_DOCUMENTS = (
     "skills/jiandu-memory/SKILL.md",
 )
 OWNED_PATTERNS = ()
+AGENT_INSTRUCTIONS_MAX_BYTES = 256
 
 
 def git(*args):
@@ -48,7 +49,9 @@ def git(*args):
 
 def is_prose(path):
     suffix = path.suffix.lower()
-    return suffix in PROSE_SUFFIXES or (
+    agent_rules = any(part.lower() in {".cursor", ".cursorrules", ".agents", ".claude", ".codex"}
+                      for part in path.parts)
+    return agent_rules or suffix in PROSE_SUFFIXES or (
         not suffix
         and (path.parts[0].lower() in DOCUMENT_DIRECTORIES or path.name.lower() in PROSE_NAMES)
     )
@@ -57,8 +60,7 @@ def is_prose(path):
 def is_owned_document(filename, path):
     legal_name = path.stem.upper() if path.suffix.lower() in {".md", ".txt"} else path.name.upper()
     return (
-        path.name in {"AGENTS.md", "CLAUDE.md"}
-        or legal_name in LEGAL_NAMES
+        legal_name in LEGAL_NAMES
         or filename in ROOT_CONTROLS
         or filename in OWNED_DOCUMENTS
         or GITHUB_TEMPLATE.fullmatch(filename) is not None
@@ -82,6 +84,16 @@ def rejected_additions(base, candidate):
     return rejected
 
 
+def root_instructions_error(candidate):
+    tree_entry = git("ls-tree", "-l", candidate, "--", "AGENTS.md").split()
+    if not tree_entry or tree_entry[0] != b"100644":
+        return "The candidate must have a regular AGENTS.md at the repository root."
+    size = int(tree_entry[3])
+    if size > AGENT_INSTRUCTIONS_MAX_BYTES:
+        return f"AGENTS.md is {size} bytes; the root context budget is {AGENT_INSTRUCTIONS_MAX_BYTES}."
+    return None
+
+
 def commit(ref):
     return git("rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}").decode().strip()
 
@@ -99,8 +111,12 @@ def main():
             if parents != [base, commit(args.pr_head)]:
                 parser.error("The checkout does not match the pull request's base and head.")
         rejected = rejected_additions(base, candidate)
+        instructions_error = root_instructions_error(candidate)
     except subprocess.CalledProcessError as error:
         parser.error(f"Cannot inspect the candidate Git tree (Git exit {error.returncode}).")
+
+    if instructions_error:
+        print(instructions_error, file=sys.stderr)
 
     if rejected:
         print("Source documentation admission rejected newly tracked prose:", file=sys.stderr)
@@ -111,6 +127,7 @@ def main():
             "owning repository for each independently testable capability still to implement.",
             file=sys.stderr,
         )
+    if rejected or instructions_error:
         return 1
     print("Source documentation admission passed.")
     return 0

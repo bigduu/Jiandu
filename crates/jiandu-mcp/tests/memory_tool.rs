@@ -191,6 +191,55 @@ async fn legacy_global_project_fact_can_be_managed_but_not_copied_by_inheritance
     assert_eq!(archived.body, legacy.body);
 }
 
+#[tokio::test]
+async fn legacy_global_project_fact_can_be_repaired_with_an_explicit_reference_type() {
+    let fixture = Fixture::global("session_legacy_global_repair");
+    let store = MemoryStore::new(fixture._directory.path());
+    for (title, action) in [
+        ("Legacy to split", "split"),
+        ("Legacy to merge", "consolidate"),
+    ] {
+        let id = write_global(&fixture.server, title, "Historical project detail.").await;
+        let mut legacy = store.get_memory(&id, None).await.unwrap().unwrap();
+        legacy.frontmatter.r#type = DurableMemoryType::Project;
+        tokio::fs::write(
+            &legacy.path,
+            render_markdown_document(&legacy.frontmatter, &legacy.body).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let arguments = if action == "split" {
+            json!({"action": action, "id": id, "pieces": [{
+                "title": "Repaired by split", "type": "reference", "content": "General reference."
+            }]})
+        } else {
+            let other = write_global(&fixture.server, "Shared fact", "Reusable guidance.").await;
+            json!({"action": action, "ids": [id, other], "type": "reference",
+                "title": "Repaired by consolidation", "content": "Combined reusable guidance."})
+        };
+        fixture
+            .server
+            .execute(arguments)
+            .await
+            .expect("explicit repair");
+    }
+    let records = store
+        .list_memory_documents(MemoryScope::Global, None)
+        .await
+        .unwrap();
+    let repaired: Vec<_> = records
+        .iter()
+        .filter(|record| record.frontmatter.title.starts_with("Repaired by"))
+        .collect();
+    assert_eq!(repaired.len(), 2);
+    assert!(
+        repaired
+            .iter()
+            .all(|record| record.frontmatter.r#type == DurableMemoryType::Reference)
+    );
+}
+
 /// A cancelled MCP request must detach, not abort, a mutation whose Tokio
 /// filesystem open is still blocked while holding the durable scope guard.
 /// Otherwise a second writer could enter while that abandoned blocking open is
