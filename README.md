@@ -128,6 +128,7 @@ index; the agent should run `rebuild` for that scope and query again.
 
 | Path | Available workflow |
 | --- | --- |
+| `0.5.2` | Faster repeated lexical recall and faster first queries filtered by time granularity. The benchmark checks the same results and ranking against a baseline. |
 | `0.5.1` | Reject new project topics in Global on write, split, and consolidation. |
 | `0.5.0` | Section browsing and revision history in the local console, with durable revision restoration through MCP. |
 | `0.4.0` | Section memory for a host-authorized Project and Section. |
@@ -427,6 +428,16 @@ cargo test --locked -p jiandu-mcp --test call_context stdio_recall_baseline_for_
 The fixture uses the existing `active` filter. It records a known weak match
 where the current decision shares a project-name token with an obsolete release
 identifier, while rejecting hits from obsolete or unauthorized records.
+
+Run the release-mode stdio benchmark at 1,000, 10,000 and 50,000 records.
+It reports first-query P50 and warm-query P50/P95 for English and CJK recall,
+dense queries, month filtering, and misses. Set `JIANDU_BENCH_BASELINE` to a
+previously built `jiandu` executable to compare latency, recall, scores, and
+temporal ordering. Set `JIANDU_BENCH_JSON` to save the report.
+
+```shell
+cargo test --release --locked -p jiandu-mcp --test call_context benchmark_stdio_recall -- --ignored --nocapture
+```
 
 ```shell
 cargo fmt --all -- --check

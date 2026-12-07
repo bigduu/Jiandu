@@ -15,14 +15,17 @@
 //! deterministically-expanded keywords/entities, so BM25 over those fields plus
 //! CJK tokenization provides deterministic recall without a second model call.
 //!
-//! Pure read path: scores the existing `lexical.json` at recall time without
-//! rebuilding or mutating it.
+//! The term postings are derived in memory from `lexical.json`.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use unicode_normalization::UnicodeNormalization;
 
-use super::{DurableMemoryStatus, LexicalIndexItem};
+use super::{
+    DurableMemoryStatus, DurableMemoryType, LexicalIndexItem, TemporalGranularity, parse_rfc3339,
+};
 
 // BM25 parameters (Robertson/Zaragoza defaults).
 const K1: f64 = 1.2;
@@ -51,6 +54,14 @@ const MIN_LATIN_LEN: usize = 2;
 /// English behavior is preserved. Doc fields and the query are tokenized the same
 /// way so their tokens align.
 pub(super) fn tokenize(text: &str) -> Vec<String> {
+    if text.is_ascii() {
+        return text
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .filter(|word| word.len() >= MIN_LATIN_LEN)
+            .map(str::to_ascii_lowercase)
+            .collect();
+    }
+
     let mut tokens = Vec::new();
     let mut latin = String::new();
     let mut cjk: Vec<char> = Vec::new();
@@ -108,139 +119,316 @@ fn is_cjk(ch: char) -> bool {
     )
 }
 
-struct DocBag {
-    scorable: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Facets {
+    kind: DurableMemoryType,
     status: DurableMemoryStatus,
-    /// Field-weighted term frequency.
-    tf: HashMap<String, f64>,
-    /// Document length = sum of weighted term frequencies.
-    dl: f64,
+    granularity: Option<TemporalGranularity>,
 }
 
-/// BM25(F) scorer over one scope's lexical index. Corpus statistics (document
-/// frequency, average length) are computed once per recall over the loaded
-/// `lexical.json` items; scoring is then O(query terms) per doc.
+#[derive(Debug)]
+struct Group {
+    facets: Facets,
+    documents: Vec<usize>,
+    prepared: OnceLock<PreparedGroup>,
+}
+
+#[derive(Debug, Default)]
+struct PreparedGroup {
+    lengths: Vec<f64>,
+    total_length: f64,
+    postings: HashMap<String, Vec<Posting>>,
+}
+
+#[derive(Debug)]
+struct ScoringDocument {
+    group: usize,
+    tie_rank: usize,
+}
+
+#[derive(Debug)]
+struct Posting {
+    row: usize,
+    frequency: f64,
+}
+
+struct PostingList<'a> {
+    documents: &'a [usize],
+    lengths: &'a [f64],
+    postings: &'a [Posting],
+}
+
+struct ScoringTerm<'a> {
+    lists: Vec<PostingList<'a>>,
+    frequency: usize,
+    idf: f64,
+}
+
+impl ScoringTerm<'_> {
+    fn scores(&self, average_length: f64) -> impl Iterator<Item = (usize, f64)> + '_ {
+        self.lists.iter().flat_map(move |list| {
+            list.postings.iter().map(move |posting| {
+                let tf = posting.frequency;
+                let length = list.lengths[posting.row];
+                let denominator = tf + K1 * (1.0 - B + B * (length / average_length));
+                let score = self.idf * (tf * (K1 + 1.0)) / denominator.max(f64::EPSILON);
+                (list.documents[posting.row], score)
+            })
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct ScoredHit {
+    pub document: usize,
+    pub score: f64,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ScoredPage {
+    pub matched_count: usize,
+    pub hits: Vec<ScoredHit>,
+}
+
+/// BM25(F) over one scope. Each facet group builds its postings once, when a
+/// query first includes it. Ranking combines the eligible groups' statistics.
+#[derive(Debug)]
 pub(super) struct Bm25Corpus {
-    docs: Vec<DocBag>, // aligned index-for-index with the input items slice
-    df: HashMap<String, usize>,
-    avgdl: f64,
-    /// Scorable (Active + Stale) document count.
-    n: usize,
+    docs: Vec<ScoringDocument>,
+    groups: Vec<Group>,
 }
 
 impl Bm25Corpus {
-    pub(super) fn build(items: &[LexicalIndexItem]) -> Self {
-        Self::build_with_status_policy(items, false)
-    }
-
-    /// Explicit maintenance queries may request a normally non-recalled status
-    /// such as `archived`. The caller filters that set first, then opts into
-    /// scoring every remaining item without changing ordinary recall eligibility.
-    pub(super) fn build_including_all_statuses(items: &[LexicalIndexItem]) -> Self {
-        Self::build_with_status_policy(items, true)
-    }
-
-    fn build_with_status_policy(items: &[LexicalIndexItem], include_all_statuses: bool) -> Self {
+    pub(super) fn new(items: &[LexicalIndexItem]) -> Self {
         let mut docs = Vec::with_capacity(items.len());
-        let mut df: HashMap<String, usize> = HashMap::new();
-        let mut total_dl = 0.0;
-        let mut n = 0usize;
+        let mut groups = Vec::<Group>::new();
+        let mut group_ids = HashMap::new();
+        let mut order = Vec::with_capacity(items.len());
 
-        for item in items {
-            let scorable = include_all_statuses
-                || matches!(
-                    item.status,
-                    DurableMemoryStatus::Active | DurableMemoryStatus::Stale
-                );
-            if !scorable {
-                // Superseded / Contradicted / Archived never recall; keep the slot
-                // so `docs` stays aligned with `items` for index-based scoring.
-                docs.push(DocBag {
-                    scorable,
-                    status: item.status,
-                    tf: HashMap::new(),
-                    dl: 0.0,
-                });
-                continue;
-            }
-
-            let mut tf: HashMap<String, f64> = HashMap::new();
-            add_field(&mut tf, &item.title, W_TITLE);
-            for kw in &item.keywords {
-                add_field(&mut tf, kw, W_KEYWORD);
-            }
-            for tag in &item.tags {
-                add_field(&mut tf, tag, W_TAG);
-            }
-            for ent in &item.entities {
-                add_field(&mut tf, ent, W_ENTITY);
-            }
-            add_field(&mut tf, &item.summary, W_SUMMARY);
-
-            let dl: f64 = tf.values().sum();
-            for term in tf.keys() {
-                *df.entry(term.clone()).or_insert(0) += 1;
-            }
-            total_dl += dl;
-            n += 1;
-            docs.push(DocBag {
-                scorable,
+        for (document, item) in items.iter().enumerate() {
+            let facets = Facets {
+                kind: item.r#type,
                 status: item.status,
-                tf,
-                dl,
+                granularity: item.granularity,
+            };
+            let group = *group_ids.entry(facets).or_insert_with(|| {
+                groups.push(Group {
+                    facets,
+                    documents: Vec::new(),
+                    prepared: OnceLock::new(),
+                });
+                groups.len() - 1
+            });
+            groups[group].documents.push(document);
+            docs.push(ScoringDocument { group, tie_rank: 0 });
+            order.push((
+                TemporalGranularity::cache_stability_rank(item.granularity),
+                Reverse(
+                    parse_rfc3339(&item.updated_at)
+                        .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC),
+                ),
+                item.title.as_str(),
+                document,
+            ));
+        }
+
+        order.sort_unstable();
+        for (rank, (_, _, _, document)) in order.into_iter().enumerate() {
+            docs[document].tie_rank = rank;
+        }
+        Self { docs, groups }
+    }
+
+    pub(super) fn select_groups(
+        &self,
+        includes: impl Fn(DurableMemoryType, DurableMemoryStatus, Option<TemporalGranularity>) -> bool,
+    ) -> Vec<bool> {
+        self.groups
+            .iter()
+            .map(|group| {
+                let Facets {
+                    kind,
+                    status,
+                    granularity,
+                } = group.facets;
+                includes(kind, status, granularity)
+            })
+            .collect()
+    }
+
+    pub(super) fn is_prepared(&self, included_groups: &[bool]) -> bool {
+        self.included_groups(included_groups)
+            .all(|group| group.prepared.get().is_some())
+    }
+
+    pub(super) fn prepare(&self, items: &[LexicalIndexItem], included_groups: &[bool]) {
+        for group in self.included_groups(included_groups) {
+            group.prepared.get_or_init(|| {
+                let mut prepared = PreparedGroup {
+                    lengths: Vec::with_capacity(group.documents.len()),
+                    ..PreparedGroup::default()
+                };
+                for (row, &document) in group.documents.iter().enumerate() {
+                    let item = &items[document];
+                    let bag = field_weighted_bag(
+                        &item.title,
+                        &item.keywords,
+                        &item.tags,
+                        &item.entities,
+                        &item.summary,
+                    );
+                    let length = bag.values().sum::<f64>();
+                    prepared.lengths.push(length);
+                    prepared.total_length += length;
+                    for (term, frequency) in bag {
+                        prepared
+                            .postings
+                            .entry(term)
+                            .or_default()
+                            .push(Posting { row, frequency });
+                    }
+                }
+                prepared
             });
         }
-
-        let avgdl = if n > 0 { total_dl / n as f64 } else { 0.0 };
-        Bm25Corpus { docs, df, avgdl, n }
     }
 
-    /// Pure BM25(F) score. Stale documents remain eligible but rank below an
-    /// otherwise-equal active document. Returns `None` for ineligible documents
-    /// or when no query token matches.
-    pub(super) fn score(&self, index: usize, query_tokens: &[String]) -> Option<f64> {
-        let doc = self.docs.get(index)?;
-        if !doc.scorable || self.n == 0 {
-            return None;
+    fn included_groups<'a>(
+        &'a self,
+        included_groups: &'a [bool],
+    ) -> impl Iterator<Item = &'a Group> {
+        self.groups
+            .iter()
+            .zip(included_groups)
+            .filter_map(|(group, included)| included.then_some(group))
+    }
+
+    pub(super) fn rank_page(
+        &self,
+        tokens: &[String],
+        included_groups: &[bool],
+        offset: usize,
+        limit: usize,
+    ) -> ScoredPage {
+        if tokens.is_empty() {
+            return ScoredPage::default();
+        }
+        let prepared = self
+            .included_groups(included_groups)
+            .map(|group| {
+                (
+                    group,
+                    group.prepared.get().expect("eligible groups are prepared"),
+                )
+            })
+            .collect::<Vec<_>>();
+        let (count, total_length) =
+            prepared
+                .iter()
+                .fold((0, 0.0), |(count, length), (group, data)| {
+                    (count + group.documents.len(), length + data.total_length)
+                });
+        if count == 0 {
+            return ScoredPage::default();
         }
 
-        let mut bm25 = 0.0;
-        let mut lexical_matched = false;
+        let average_length = (total_length / count as f64).max(f64::EPSILON);
         let mut seen = HashSet::new();
-        for token in query_tokens {
-            // A term repeated in the query must not double-count.
-            if !seen.insert(token.as_str()) {
-                continue;
+        let terms = tokens
+            .iter()
+            .filter(|term| seen.insert(term.as_str()))
+            .filter_map(|term| {
+                let lists = prepared
+                    .iter()
+                    .filter_map(|(group, data)| {
+                        Some(PostingList {
+                            documents: &group.documents,
+                            lengths: &data.lengths,
+                            postings: data.postings.get(term)?,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let frequency: usize = lists.iter().map(|list| list.postings.len()).sum();
+                (frequency > 0).then(|| {
+                    let idf =
+                        (((count - frequency) as f64 + 0.5) / (frequency as f64 + 0.5) + 1.0).ln();
+                    ScoringTerm {
+                        lists,
+                        frequency,
+                        idf,
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+
+        let hit = |(document, mut score): (usize, f64)| {
+            if self.groups[self.docs[document].group].facets.status == DurableMemoryStatus::Stale {
+                score *= STALE_MULTIPLIER;
             }
-            let Some(&tf) = doc.tf.get(token) else {
-                continue;
+            // Three decimal places keep near-equal scores tied for cache-stable recall.
+            ScoredHit {
+                document,
+                score: (score * 1000.0).round() / 1000.0,
+            }
+        };
+
+        let mut hits = match terms.as_slice() {
+            [] => return ScoredPage::default(),
+            [term] => term.scores(average_length).map(hit).collect::<Vec<_>>(),
+            _ if terms.iter().map(|term| term.frequency).sum::<usize>() > self.docs.len() / 4 => {
+                let mut scores = vec![0.0; self.docs.len()];
+                for term in terms {
+                    for (document, score) in term.scores(average_length) {
+                        scores[document] += score;
+                    }
+                }
+                scores
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, score)| *score > 0.0)
+                    .map(hit)
+                    .collect()
+            }
+            _ => {
+                let mut scores = HashMap::<usize, f64>::new();
+                for term in terms {
+                    for (document, score) in term.scores(average_length) {
+                        *scores.entry(document).or_default() += score;
+                    }
+                }
+                scores.into_iter().map(hit).collect()
+            }
+        };
+
+        let matched_count = hits.len();
+        if offset >= matched_count || limit == 0 {
+            return ScoredPage {
+                matched_count,
+                hits: Vec::new(),
             };
-            let df = *self.df.get(token).unwrap_or(&0);
-            if df == 0 {
-                continue;
-            }
-            // BM25 IDF with the `+1` form → always positive (never penalizes a
-            // common term below zero).
-            let idf = (((self.n as f64 - df as f64 + 0.5) / (df as f64 + 0.5)) + 1.0).ln();
-            let denom = tf + K1 * (1.0 - B + B * (doc.dl / self.avgdl.max(f64::EPSILON)));
-            bm25 += idf * (tf * (K1 + 1.0)) / denom.max(f64::EPSILON);
-            lexical_matched = true;
         }
-
-        if !lexical_matched {
-            return None;
+        let compare = |left: &ScoredHit, right: &ScoredHit| {
+            right.score.total_cmp(&left.score).then_with(|| {
+                self.docs[left.document]
+                    .tie_rank
+                    .cmp(&self.docs[right.document].tie_rank)
+            })
+        };
+        let end = offset.saturating_add(limit);
+        if end < matched_count {
+            hits.select_nth_unstable_by(end, compare);
+            hits.truncate(end);
         }
-
-        let mut score = bm25;
-        if matches!(doc.status, DurableMemoryStatus::Stale) {
-            score *= STALE_MULTIPLIER;
+        if offset > 0 {
+            hits.select_nth_unstable_by(offset, compare);
+            hits.drain(..offset);
         }
-        // Round to 3 decimals: fine enough to keep genuinely-different relevance
-        // apart, but coarse enough that near-equal-relevance docs re-cluster into an
-        // exact-score tie — so the #61 cache-stable granularity tie-break in
-        // `sort_recall_candidates` still fires and the recalled block stays stable
-        // across repeated calls (BM25's raw f64 rarely ties on its own).
-        Some((score * 1000.0).round() / 1000.0)
+        hits.sort_unstable_by(compare);
+        hits.shrink_to_fit();
+        ScoredPage {
+            matched_count,
+            hits,
+        }
     }
 }
 
@@ -346,8 +534,34 @@ impl SimilarityCorpus {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DurableMemoryStatus, DurableMemoryType, LexicalIndexItem, MemoryScope};
+    use super::super::{
+        DurableMemoryStatus, DurableMemoryType, LexicalIndexItem, MemoryScope, TemporalGranularity,
+    };
     use super::{Bm25Corpus, tokenize};
+
+    fn passive_groups(corpus: &Bm25Corpus) -> Vec<bool> {
+        corpus.select_groups(|_, status, _| {
+            matches!(
+                status,
+                DurableMemoryStatus::Active | DurableMemoryStatus::Stale
+            )
+        })
+    }
+
+    fn passive_corpus(items: &[LexicalIndexItem]) -> Bm25Corpus {
+        let corpus = Bm25Corpus::new(items);
+        corpus.prepare(items, &passive_groups(&corpus));
+        corpus
+    }
+
+    fn score(corpus: &Bm25Corpus, index: usize, tokens: &[String]) -> Option<f64> {
+        corpus
+            .rank_page(tokens, &passive_groups(corpus), 0, usize::MAX)
+            .hits
+            .into_iter()
+            .find(|hit| hit.document == index)
+            .map(|hit| hit.score)
+    }
 
     fn item(
         id: &str,
@@ -371,6 +585,47 @@ mod tests {
             summary: String::new(),
             granularity: None,
         }
+    }
+
+    #[test]
+    fn selective_first_query_prepares_only_eligible_groups_and_preserves_ranking() {
+        let mut month = item("month", DurableMemoryStatus::Active, "Release cadence", &[]);
+        month.granularity = Some(TemporalGranularity::Month);
+        let mut archived = month.clone();
+        archived.id = "archived".to_owned();
+        archived.status = DurableMemoryStatus::Archived;
+        let mut day = item("day", DurableMemoryStatus::Active, "Release cadence", &[]);
+        day.granularity = Some(TemporalGranularity::Day);
+        let items = [month, archived, day];
+        let corpus = Bm25Corpus::new(&items);
+        let eligible = corpus.select_groups(|_, status, granularity| {
+            status == DurableMemoryStatus::Active && granularity == Some(TemporalGranularity::Month)
+        });
+        let all = corpus.select_groups(|_, _, _| true);
+        assert!(!corpus.is_prepared(&eligible));
+        corpus.prepare(&items, &eligible);
+        assert!(corpus.is_prepared(&eligible));
+        assert!(!corpus.is_prepared(&all));
+        assert_eq!(
+            corpus
+                .groups
+                .iter()
+                .filter(|group| group.prepared.get().is_some())
+                .count(),
+            1
+        );
+
+        let tokens = tokenize("release cadence");
+        let first = corpus.rank_page(&tokens, &eligible, 0, 3);
+        assert_eq!(first.matched_count, 1);
+        assert_eq!(first.hits[0].document, 0);
+
+        corpus.prepare(&items, &all);
+        assert_eq!(corpus.rank_page(&tokens, &all, 0, 3).matched_count, 3);
+        let after = corpus.rank_page(&tokens, &eligible, 0, 3);
+        assert_eq!(after.matched_count, 1);
+        assert_eq!(after.hits[0].document, first.hits[0].document);
+        assert_eq!(after.hits[0].score, first.hits[0].score);
     }
 
     #[test]
@@ -469,15 +724,15 @@ mod tests {
                 &["cache"],
             ),
         ];
-        let corpus = Bm25Corpus::build(&items);
+        let corpus = passive_corpus(&items);
         let q = tokenize("多租户");
         assert!(!q.is_empty(), "chinese query must tokenize to non-empty");
         assert!(
-            corpus.score(0, &q).is_some(),
+            score(&corpus, 0, &q).is_some(),
             "chinese memory must be recalled"
         );
         assert!(
-            corpus.score(1, &q).is_none(),
+            score(&corpus, 1, &q).is_none(),
             "unrelated memory must not match"
         );
     }
@@ -490,9 +745,9 @@ mod tests {
             item("b", DurableMemoryStatus::Active, "", &["cache"]),
             item("c", DurableMemoryStatus::Active, "", &["cache"]),
         ];
-        let corpus = Bm25Corpus::build(&items);
-        let rare = corpus.score(0, &tokenize("guardian")).unwrap();
-        let common = corpus.score(1, &tokenize("cache")).unwrap();
+        let corpus = passive_corpus(&items);
+        let rare = score(&corpus, 0, &tokenize("guardian")).unwrap();
+        let common = score(&corpus, 1, &tokenize("cache")).unwrap();
         assert!(
             rare > common,
             "a rare-term match should outscore a common-term match (IDF)"
@@ -505,9 +760,9 @@ mod tests {
             item("t", DurableMemoryStatus::Active, "guardian", &[]),
             item("k", DurableMemoryStatus::Active, "", &["guardian"]),
         ];
-        let corpus = Bm25Corpus::build(&items);
-        let title = corpus.score(0, &tokenize("guardian")).unwrap();
-        let keyword = corpus.score(1, &tokenize("guardian")).unwrap();
+        let corpus = passive_corpus(&items);
+        let title = score(&corpus, 0, &tokenize("guardian")).unwrap();
+        let keyword = score(&corpus, 1, &tokenize("guardian")).unwrap();
         assert!(
             title > keyword,
             "title match ({title}) should outrank keyword-only ({keyword})"
@@ -530,9 +785,9 @@ mod tests {
                 &["guardian"],
             ),
         ];
-        let corpus = Bm25Corpus::build(&items);
-        let active = corpus.score(0, &tokenize("guardian")).unwrap();
-        let stale = corpus.score(1, &tokenize("guardian")).unwrap();
+        let corpus = passive_corpus(&items);
+        let active = score(&corpus, 0, &tokenize("guardian")).unwrap();
+        let stale = score(&corpus, 1, &tokenize("guardian")).unwrap();
         assert!(
             active > stale,
             "active ({active}) must outrank equally-relevant stale ({stale})"
@@ -561,11 +816,11 @@ mod tests {
                 &["guardian"],
             ),
         ];
-        let corpus = Bm25Corpus::build(&items);
+        let corpus = passive_corpus(&items);
         let q = tokenize("guardian");
-        assert!(corpus.score(0, &q).is_none());
-        assert!(corpus.score(1, &q).is_none());
-        assert!(corpus.score(2, &q).is_none());
+        assert!(score(&corpus, 0, &q).is_none());
+        assert!(score(&corpus, 1, &q).is_none());
+        assert!(score(&corpus, 2, &q).is_none());
     }
 
     #[test]
@@ -581,16 +836,16 @@ mod tests {
             "cache architecture",
             &["cache"],
         );
-        let corpus = Bm25Corpus::build(&[zh, other]);
+        let corpus = passive_corpus(&[zh, other]);
 
         assert!(
-            corpus.score(0, &tokenize("多租户")).is_some(),
+            score(&corpus, 0, &tokenize("多租户")).is_some(),
             "title-only Chinese match"
         );
         assert!(
-            corpus.score(0, &tokenize("每租户")).is_some(),
+            score(&corpus, 0, &tokenize("每租户")).is_some(),
             "summary-only Chinese match"
         );
-        assert!(corpus.score(1, &tokenize("多租户")).is_none());
+        assert!(score(&corpus, 1, &tokenize("多租户")).is_none());
     }
 }
