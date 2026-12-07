@@ -112,6 +112,7 @@ agent 里问*“我们什么时候发版？”*。全新的数据目录第一次
 
 | 途径 | 可用的功能 |
 | --- | --- |
+| `0.5.2` | 加快重复词法检索和按时间粒度筛选的首查。基准可对照旧版核对检索结果与排序。 |
 | `0.5.1` | 在写入、拆分和合并时拒绝在 Global 创建项目主题。 |
 | `0.5.0` | 本地控制台支持浏览分区记忆和修订历史，并可通过 MCP 恢复持久记忆的旧版本。 |
 | `0.4.0` | 由宿主授权项目和分区后可使用分区记忆。 |
@@ -349,6 +350,15 @@ Bamboo 可以直接使用 `jiandu-memory`，并在组装动态上下文时优化
 运行时类型。
 
 ## 验证
+
+用 release 模式运行 stdio 基准，默认覆盖 1 千、1 万和 5 万条记录，报告英文和 CJK 检索、
+高匹配量检索、按月筛选和无匹配查询的首查 P50 及热查 P50/P95。将 `JIANDU_BENCH_BASELINE`
+设为旧版 `jiandu` 可执行文件的路径，即可比较延迟并核对召回、分数及时间排序。将
+`JIANDU_BENCH_JSON` 设为输出路径可保存报告。
+
+```shell
+cargo test --release --locked -p jiandu-mcp --test call_context benchmark_stdio_recall -- --ignored --nocapture
+```
 
 ```shell
 cargo fmt --all -- --check

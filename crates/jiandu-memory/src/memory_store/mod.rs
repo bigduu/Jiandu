@@ -9,6 +9,7 @@ mod access_log;
 mod bound_project;
 pub mod freshness;
 mod lexical_bm25;
+mod lexical_cache;
 pub mod paths;
 pub mod recall;
 pub mod store;

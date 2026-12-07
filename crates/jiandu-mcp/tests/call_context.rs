@@ -27,7 +27,11 @@ struct StdioClient {
 
 impl StdioClient {
     fn start(data_dir: &Path, defaults: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_jiandu"))
+        Self::start_with_binary(Path::new(env!("CARGO_BIN_EXE_jiandu")), data_dir, defaults)
+    }
+
+    fn start_with_binary(binary: &Path, data_dir: &Path, defaults: &[&str]) -> Self {
+        let mut child = Command::new(binary)
             .arg("--data-dir")
             .arg(data_dir)
             .args(defaults)
@@ -153,6 +157,29 @@ fn write(scope: &str, title: &str, needle: &str) -> Value {
         "title":title,"content":needle,"keywords":[needle],
         "options":{"allow_merge_if_similar":false}
     })
+}
+
+#[test]
+fn warmed_lexical_query_observes_another_process_replacing_the_index() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut writer = StdioClient::start(directory.path(), &[]);
+    let mut reader = StdioClient::start(directory.path(), &[]);
+    let project = Some(json!({"project_id":"shared-project"}));
+    let needle = "releasecadence";
+    let request = json!({"action":"query", "scope":"project", "query":needle});
+    let first = success(writer.call(write("project", "First release", needle), project.clone()));
+    for _ in 0..2 {
+        let warm = success(reader.call(request.clone(), project.clone()));
+        assert_eq!(warm["data"]["matched_count"], 1);
+        assert_eq!(warm["data"]["items"][0]["id"], first["memory"]["id"]);
+    }
+
+    let second = success(writer.call(write("project", "Second release", needle), project.clone()));
+    let after = success(reader.call(request, project));
+    assert_eq!(after["data"]["matched_count"], 2);
+    let hits = after["data"]["items"].as_array().unwrap();
+    assert!(hits.iter().any(|hit| hit["id"] == first["memory"]["id"]));
+    assert!(hits.iter().any(|hit| hit["id"] == second["memory"]["id"]));
 }
 
 #[test]

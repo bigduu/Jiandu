@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -17,10 +17,10 @@ use super::access_log::{
 };
 use super::freshness;
 use super::lexical_bm25;
+use super::lexical_cache::{LexicalIndexCache, PreparedLexicalIndex};
 use super::paths::{
     MEMORY_ROOT_DIR, MEMORY_VERSION_DIR, PROJECTS_DIR, SCOPES_DIR, SECTIONS_DIR, SESSIONS_DIR,
 };
-use super::recall::recall_candidates_from_lexical_index_with_status_policy;
 use super::{
     AuditLogEntry, CONTRADICTION_AUDIT_LOG, DEFAULT_MAX_CHARS, DEFAULT_QUERY_LIMIT,
     GRAPH_INDEX_FILE, GraphIndex, GraphIndexItem, LEXICAL_INDEX_FILE, LexicalIndex,
@@ -419,15 +419,26 @@ struct ScopeWriteGuard {
 /// `jiandu-mcp` server provides owned-task supervision and shutdown draining for
 /// its public MCP mutation surface; native consumers must provide the same
 /// lifecycle discipline themselves.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MemoryStore {
     resolver: MemoryPathResolver,
+    lexical_cache: Arc<LexicalIndexCache>,
+}
+
+impl fmt::Debug for MemoryStore {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MemoryStore")
+            .field("resolver", &self.resolver)
+            .finish()
+    }
 }
 
 impl MemoryStore {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         Self {
             resolver: MemoryPathResolver::from_data_dir(data_dir),
+            lexical_cache: Arc::default(),
         }
     }
 
@@ -442,6 +453,7 @@ impl MemoryStore {
     pub fn for_project(&self, project_id: &crate::ProjectId) -> Self {
         Self {
             resolver: self.resolver.for_project(project_id),
+            lexical_cache: Arc::clone(&self.lexical_cache),
         }
     }
 
@@ -450,6 +462,7 @@ impl MemoryStore {
     pub fn for_section(&self, project_id: &crate::ProjectId, section_id: &SectionId) -> Self {
         Self {
             resolver: self.resolver.for_section(project_id, section_id),
+            lexical_cache: Arc::clone(&self.lexical_cache),
         }
     }
 
@@ -779,20 +792,59 @@ impl MemoryStore {
             .join(LEXICAL_INDEX_FILE);
         let index: Option<LexicalIndex> = self.read_optional_json_file(path).await?;
         if let Some(index) = &index {
-            let section_id = self.section_id_for(scope);
-            if index.items.iter().any(|item| {
-                item.section_id.as_ref() != section_id
-                    || (scope == MemoryScope::Section
-                        && (item.scope != scope || item.project_key.as_deref() != project_key))
-                    || (scope != MemoryScope::Section && item.scope == MemoryScope::Section)
-            }) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "lexical index does not match its authorized Section scope",
-                ));
-            }
+            self.validate_lexical_scope(index, scope, project_key)?;
         }
         Ok(index)
+    }
+
+    fn validate_lexical_scope(
+        &self,
+        index: &LexicalIndex,
+        scope: MemoryScope,
+        project_key: Option<&str>,
+    ) -> io::Result<()> {
+        let section_id = self.section_id_for(scope);
+        if index.items.iter().any(|item| {
+            item.section_id.as_ref() != section_id
+                || (scope == MemoryScope::Section
+                    && (item.scope != scope || item.project_key.as_deref() != project_key))
+                || (scope != MemoryScope::Section && item.scope == MemoryScope::Section)
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "lexical index does not match its authorized Section scope",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn prepared_lexical_index(
+        &self,
+        scope: MemoryScope,
+        project_key: Option<&str>,
+    ) -> io::Result<Option<Arc<PreparedLexicalIndex>>> {
+        let project_key = self.require_project_key(scope, project_key)?;
+        let path = self
+            .resolver
+            .indexes_dir(scope, project_key)
+            .join(LEXICAL_INDEX_FILE);
+        if let Some(index) = self.lexical_cache.current(&path) {
+            return Ok(Some(index));
+        }
+
+        // Share the cold load among concurrent readers of this path. The open
+        // inside `load` rechecks the file after waiting for the previous loader.
+        let guard = self.path_lock(path.clone()).lock_owned().await;
+        let store = self.clone();
+        let project_key = project_key.map(str::to_owned);
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            store.lexical_cache.load(path, |index| {
+                store.validate_lexical_scope(index, scope, project_key.as_deref())
+            })
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -878,7 +930,7 @@ impl MemoryStore {
 
         if let Some(query) = query.map(str::trim).filter(|value| !value.is_empty()) {
             let index = self
-                .read_lexical_index(scope, project_key)
+                .prepared_lexical_index(scope, project_key)
                 .await
                 .map_err(|error| {
                     io::Error::new(
@@ -906,56 +958,31 @@ impl MemoryStore {
                     ));
                 }
             };
-            let filtered_index = LexicalIndex {
-                generated_at: index.generated_at,
-                items: index
-                    .items
-                    .into_iter()
-                    .filter(|item| {
-                        filter_types.is_none_or(|types| types.contains(&item.r#type))
-                            && filter_statuses
-                                .is_none_or(|statuses| statuses.contains(&item.status))
-                            && filter_granularity.is_none_or(|granularities| {
-                                item.granularity
-                                    .is_some_and(|value| granularities.contains(&value))
-                            })
-                    })
-                    .collect(),
-            };
-            let candidates = recall_candidates_from_lexical_index_with_status_policy(
-                &filtered_index,
-                query,
-                filtered_index.items.len(),
-                // `query_scope` historically supports reviewing every durable
-                // status (including contradicted/archived) and exposes `status`
-                // on each hit. Preserve that management/verification contract;
-                // passive host recall still uses the stricter Active/Stale-only
-                // `recall_candidates_from_lexical_index` path.
-                true,
-            );
-            let matched_count = candidates.len();
-            let remaining = candidates.into_iter().skip(offset).collect::<Vec<_>>();
+            // Explicit queries consider every durable status unless filtered.
+            let page = index
+                .rank_page(query, offset, limit, |kind, status, granularity| {
+                    filter_types.is_none_or(|types| types.contains(&kind))
+                        && filter_statuses.is_none_or(|statuses| statuses.contains(&status))
+                        && filter_granularity.is_none_or(|granularities| {
+                            granularity.is_some_and(|value| granularities.contains(&value))
+                        })
+                })
+                .await?;
+            let matched_count = page.matched_count;
             let per_item_max = (max_chars / limit.max(1)).max(120);
-            let indexed_by_id = filtered_index
-                .items
-                .iter()
-                .map(|item| (item.id.as_str(), item))
-                .collect::<HashMap<_, _>>();
-            let mut items = Vec::with_capacity(limit.min(remaining.len()));
-            for candidate in remaining.iter().take(limit) {
-                let Some(indexed) = indexed_by_id.get(candidate.id.as_str()) else {
-                    continue;
-                };
+            let mut items = Vec::with_capacity(page.hits.len());
+            for hit in &page.hits {
+                let indexed = &index.index.items[hit.document];
                 let related_ids = if options.include_related {
                     let Some(doc) = self
-                        .get_memory_at_locator(scope, project_key, &candidate.id)
+                        .get_memory_at_locator(scope, project_key, &indexed.id)
                         .await?
                     else {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             format!(
                                 "lexical index references missing memory {}; run action=rebuild for scope={}",
-                                candidate.id,
+                                indexed.id,
                                 scope.as_str()
                             ),
                         ));
@@ -978,14 +1005,14 @@ impl MemoryStore {
                     },
                     tags: indexed.tags.clone(),
                     granularity: indexed.granularity,
-                    relevance: candidate.score,
+                    relevance: hit.score,
                     related_ids,
                     project_key: indexed.project_key.clone(),
                     section_id: indexed.section_id.clone(),
                 });
             }
             let returned_count = items.len();
-            let remaining_count = remaining.len().saturating_sub(returned_count);
+            let remaining_count = matched_count.saturating_sub(offset + returned_count);
             let next_cursor =
                 (remaining_count > 0).then(|| make_query_cursor(scope, offset + returned_count));
 
@@ -3968,12 +3995,8 @@ impl MemoryStore {
         // section, scoped to just this scope's access-log file — NOT the
         // scope-wide write guard, so a burst of concurrent recalls never
         // contends with concurrent writers mutating the scope's memory docs.
-        let lock = self.path_lock(path.to_path_buf());
-        let _guard = lock.lock().await;
-
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).await?;
-        }
+        let owned_path = path.to_path_buf();
+        let guard = self.path_lock(owned_path.clone()).lock_owned().await;
         let ts = now_rfc3339();
         let mut buf = String::new();
         for id in ids {
@@ -3991,16 +4014,32 @@ impl MemoryStore {
             buf.push('\n');
         }
 
-        use tokio::io::AsyncWriteExt;
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .await?;
-        file.write_all(buf.as_bytes()).await?;
-        file.flush().await?;
-        let size = file.metadata().await.map(|meta| meta.len()).unwrap_or(0);
-        drop(file);
+        // Use one blocking task for the whole append, including its size check.
+        // Keeping the guard with the append also preserves serialization if the
+        // caller cancels before the filesystem operation completes.
+        let (_guard, size) = tokio::task::spawn_blocking(move || {
+            use std::io::Write as _;
+            let open = || {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&owned_path)
+            };
+            let mut file = match open() {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    if let Some(parent) = owned_path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    open()?
+                }
+                result => result?,
+            };
+            file.write_all(buf.as_bytes())?;
+            let size = file.metadata().map_or(0, |meta| meta.len());
+            Ok::<_, io::Error>((guard, size))
+        })
+        .await
+        .map_err(io::Error::other)??;
 
         if size > ACCESS_LOG_COMPACT_TRIGGER_BYTES {
             self.compact_access_log_at(path).await?;
@@ -7852,6 +7891,23 @@ source_generation: 913daf1e78e3cc77e6088476ee17ed90578cad185bb8394cd78dcf4e2e11d
             .resolver()
             .indexes_dir(MemoryScope::Global, None)
             .join(LEXICAL_INDEX_FILE);
+        store
+            .write_json_file(lexical_path.clone(), &LexicalIndex::default())
+            .await
+            .unwrap();
+        let warm = store
+            .query_scope(
+                MemoryScope::Global,
+                None,
+                Some("needle"),
+                None,
+                None,
+                None,
+                &MemoryQueryOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(warm.matched_count, 0);
         fs::write(lexical_path, b"{invalid json").await.unwrap();
         let invalid = store
             .query_scope(

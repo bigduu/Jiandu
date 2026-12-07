@@ -1,9 +1,7 @@
-use std::cmp::Ordering;
 use std::io;
 
-use super::{
-    DurableMemoryStatus, LexicalIndex, MemoryScope, MemoryStore, TemporalGranularity, parse_rfc3339,
-};
+use super::lexical_bm25::{Bm25Corpus, ScoredHit, tokenize};
+use super::{DurableMemoryStatus, LexicalIndex, MemoryScope, MemoryStore, TemporalGranularity};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemoryRecallCandidate {
@@ -93,55 +91,47 @@ pub fn recall_candidates_from_lexical_index(
     query: &str,
     limit: usize,
 ) -> Vec<MemoryRecallCandidate> {
-    recall_candidates_from_lexical_index_with_status_policy(index, query, limit, false)
-}
-
-pub(crate) fn recall_candidates_from_lexical_index_with_status_policy(
-    index: &LexicalIndex,
-    query: &str,
-    limit: usize,
-    include_all_statuses: bool,
-) -> Vec<MemoryRecallCandidate> {
     let query = query.trim();
     if limit == 0 || query.is_empty() {
         return Vec::new();
     }
 
-    let query_tokens = super::lexical_bm25::tokenize(query);
+    let query_tokens = tokenize(query);
     if query_tokens.is_empty() {
         return Vec::new();
     }
 
-    let corpus = if include_all_statuses {
-        super::lexical_bm25::Bm25Corpus::build_including_all_statuses(&index.items)
-    } else {
-        super::lexical_bm25::Bm25Corpus::build(&index.items)
-    };
-    let mut candidates = index
-        .items
-        .iter()
-        .enumerate()
-        .filter_map(|(index, item)| {
-            corpus
-                .score(index, &query_tokens)
-                .map(|score| (item, score))
-        })
-        .map(|(item, score)| MemoryRecallCandidate {
-            id: item.id.clone(),
-            title: item.title.clone(),
-            score,
-            scope: item.scope,
-            project_key: item.project_key.clone(),
-            status: item.status,
-            updated_at: item.updated_at.clone(),
-            summary: item.summary.clone(),
-            granularity: item.granularity,
-        })
-        .collect::<Vec<_>>();
+    let corpus = Bm25Corpus::new(&index.items);
+    let included = corpus.select_groups(|_, status, _| recallable(status));
+    corpus.prepare(&index.items, &included);
+    let page = corpus.rank_page(&query_tokens, &included, 0, limit);
+    recall_candidates(index, &page.hits)
+}
 
-    sort_recall_candidates(&mut candidates);
-    candidates.truncate(limit);
-    candidates
+fn recallable(status: DurableMemoryStatus) -> bool {
+    matches!(
+        status,
+        DurableMemoryStatus::Active | DurableMemoryStatus::Stale
+    )
+}
+
+fn recall_candidates(index: &LexicalIndex, hits: &[ScoredHit]) -> Vec<MemoryRecallCandidate> {
+    hits.iter()
+        .map(|hit| {
+            let item = &index.items[hit.document];
+            MemoryRecallCandidate {
+                id: item.id.clone(),
+                title: item.title.clone(),
+                score: hit.score,
+                scope: item.scope,
+                project_key: item.project_key.clone(),
+                status: item.status,
+                updated_at: item.updated_at.clone(),
+                summary: item.summary.clone(),
+                granularity: item.granularity,
+            }
+        })
+        .collect()
 }
 
 async fn lexical_shortlist_relevant_memories(
@@ -186,32 +176,13 @@ async fn shortlist_scope(
     query: &str,
     limit: usize,
 ) -> io::Result<Vec<MemoryRecallCandidate>> {
-    let Some(index) = store.read_lexical_index(scope, project_key).await? else {
+    let Some(index) = store.prepared_lexical_index(scope, project_key).await? else {
         return Ok(Vec::new());
     };
-    Ok(recall_candidates_from_lexical_index(&index, query, limit))
-}
-
-fn sort_recall_candidates(candidates: &mut [MemoryRecallCandidate]) {
-    candidates.sort_by(|left, right| {
-        right
-            .score
-            .partial_cmp(&left.score)
-            .unwrap_or(Ordering::Equal)
-            .then_with(|| {
-                TemporalGranularity::cache_stability_rank(left.granularity).cmp(
-                    &TemporalGranularity::cache_stability_rank(right.granularity),
-                )
-            })
-            .then_with(|| {
-                let left_dt = parse_rfc3339(&left.updated_at)
-                    .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC);
-                let right_dt = parse_rfc3339(&right.updated_at)
-                    .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC);
-                right_dt.cmp(&left_dt)
-            })
-            .then_with(|| left.title.cmp(&right.title))
-    });
+    let page = index
+        .rank_page(query, 0, limit, |_, status, _| recallable(status))
+        .await?;
+    Ok(recall_candidates(&index.index, &page.hits))
 }
 
 #[cfg(test)]
@@ -219,24 +190,6 @@ mod tests {
     use super::*;
     use crate::memory_store::{DurableMemoryType, LexicalIndexItem};
     use tempfile::tempdir;
-
-    fn candidate(
-        id: &str,
-        score: f64,
-        granularity: Option<TemporalGranularity>,
-    ) -> MemoryRecallCandidate {
-        MemoryRecallCandidate {
-            id: id.to_string(),
-            title: id.to_string(),
-            score,
-            scope: MemoryScope::Project,
-            project_key: Some("proj-1".to_string()),
-            status: DurableMemoryStatus::Active,
-            updated_at: "2026-04-09T00:00:00Z".to_string(),
-            summary: "summary".to_string(),
-            granularity,
-        }
-    }
 
     fn lexical_item(id: &str, status: DurableMemoryStatus, title: &str) -> LexicalIndexItem {
         LexicalIndexItem {
@@ -259,13 +212,23 @@ mod tests {
 
     #[test]
     fn equal_score_candidates_sort_coarse_granularity_first_for_cache_stability() {
-        let mut candidates = vec![
-            candidate("day", 5.0, Some(TemporalGranularity::Day)),
-            candidate("year", 5.0, Some(TemporalGranularity::Year)),
-            candidate("none", 5.0, None),
-            candidate("month", 5.0, Some(TemporalGranularity::Month)),
-        ];
-        sort_recall_candidates(&mut candidates);
+        let index = LexicalIndex {
+            generated_at: String::new(),
+            items: [
+                ("day", Some(TemporalGranularity::Day)),
+                ("year", Some(TemporalGranularity::Year)),
+                ("none", None),
+                ("month", Some(TemporalGranularity::Month)),
+            ]
+            .into_iter()
+            .map(|(id, granularity)| {
+                let mut item = lexical_item(id, DurableMemoryStatus::Active, "checkpoint");
+                item.granularity = granularity;
+                item
+            })
+            .collect(),
+        };
+        let candidates = recall_candidates_from_lexical_index(&index, "checkpoint", 4);
         let order: Vec<&str> = candidates
             .iter()
             .map(|candidate| candidate.id.as_str())
@@ -275,11 +238,16 @@ mod tests {
 
     #[test]
     fn higher_score_still_wins_over_cache_stable_granularity() {
-        let mut candidates = vec![
-            candidate("year-low", 1.0, Some(TemporalGranularity::Year)),
-            candidate("day-high", 9.0, Some(TemporalGranularity::Day)),
-        ];
-        sort_recall_candidates(&mut candidates);
+        let mut year = lexical_item("year-low", DurableMemoryStatus::Active, "Release");
+        year.granularity = Some(TemporalGranularity::Year);
+        year.keywords.push("checkpoint".to_owned());
+        let mut day = lexical_item("day-high", DurableMemoryStatus::Active, "Checkpoint");
+        day.granularity = Some(TemporalGranularity::Day);
+        let index = LexicalIndex {
+            generated_at: String::new(),
+            items: vec![year, day],
+        };
+        let candidates = recall_candidates_from_lexical_index(&index, "checkpoint", 2);
         assert_eq!(candidates[0].id, "day-high");
     }
 
