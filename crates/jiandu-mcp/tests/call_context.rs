@@ -724,3 +724,52 @@ fn section_mutations_and_dream_generation_stay_in_the_authorized_scope() {
     let fetched = success(client.call(json!({"action":"get","id":global["memory"]["id"]}), None));
     assert_eq!(fetched["memory"]["frontmatter"]["status"], "active");
 }
+
+#[test]
+fn reflection_is_untrusted_until_operator_review_and_correction_invalidates_warm_recall() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut client = StdioClient::start(dir.path(), &[]);
+    let ctx = Some(json!({"project_id":"app","session_id":"work"}));
+    let mut proposal = json!({"action":"reflect","scope":"project","kind":"procedure",
+        "title":"Release","content":"Check package bytes","triggers":["release"]});
+    assert_eq!(client.call(proposal.clone(), None)["isError"], true);
+    proposal["verified"] = json!(true);
+    assert_eq!(client.call(proposal.clone(), ctx.clone())["isError"], true);
+    proposal.as_object_mut().unwrap().remove("verified");
+    let result = success(client.call(proposal, ctx.clone()));
+    let id = result["data"]["id"].as_str().unwrap();
+    let lookup = json!({"action":"lessons","scope":"project","query":"release"});
+    let operator = |action: &str, args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_jiandu"))
+            .args(["learning", action, "--data-dir"])
+            .arg(dir.path())
+            .args(["--scope", "project", "--project-id", "app"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(operator("pending", &[])[0]["id"], id);
+    assert_eq!(
+        success(client.call(lookup.clone(), ctx.clone()))["data"],
+        json!([])
+    );
+    operator("confirmed", &["--id", id, "--event", "review"]);
+    assert_eq!(
+        success(client.call(lookup.clone(), ctx.clone()))["data"][0]["id"],
+        id
+    );
+    let detail = success(client.call(json!({"action":"get","id":id}), ctx.clone()));
+    let evidence = &detail["memory"]["frontmatter"]["learning"];
+    assert_eq!(evidence["successes"], 1);
+    assert!(evidence.get("outcomes").is_none() && evidence.get("observations").is_none());
+    operator("corrected", &["--id", id, "--event", "correction"]);
+    assert_eq!(success(client.call(lookup, ctx))["data"], json!([]));
+    assert_eq!(operator("forget", &["--id", id])["removed"], true);
+    assert_eq!(operator("pending", &[]), json!([]));
+}

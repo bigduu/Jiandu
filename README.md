@@ -13,7 +13,7 @@ local files.
 - **Four scopes.** Session holds workstream continuity, Section holds shared
   facts within one project section, Project holds project-wide decisions, and
   Global holds knowledge useful across projects.
-- **One MCP tool, 21 actions:** query, get, write, merge, revisions, rebuild, Dream
+- **One MCP tool, 23 actions:** query, get, write, merge, revisions, rebuild, Dream
   orientation snapshots and more, behind a single `memory` tool.
 - **Your data stays in plain files:** one data directory you choose; Jiandu
   never calls a model or a remote service.
@@ -128,6 +128,7 @@ index; the agent should run `rebuild` for that scope and query again.
 
 | Path | Available workflow |
 | --- | --- |
+| `0.6.0` | Propose and recall lessons, verify outcomes and retire stale guidance without embeddings. |
 | `0.5.2` | Faster repeated lexical recall and faster first queries filtered by time granularity. The benchmark checks the same results and ranking against a baseline. |
 | `0.5.1` | Reject new project topics in Global on write, split, and consolidation. |
 | `0.5.0` | Section browsing and revision history in the local console, with durable revision restoration through MCP. |
@@ -145,8 +146,46 @@ memory and every MCP client must use that same Jiandu-owned root after cutover;
 
 - `jiandu-memory` provides persistence, maintenance, and lexical/BM25/CJK recall.
 - `jiandu-mcp` exposes the store over stdio as one MCP tool named `memory`.
-  Its `action` argument selects one of 21 memory operations.
+  Its `action` argument selects one of 23 memory operations.
   The same binary also serves the local read-only browser console.
+
+## Learning from experience
+
+Version 0.6.0 adds `reflect` and `lessons`. Upgrade all writers sharing a store
+before enabling learning. Older writers can discard learning metadata on edits.
+Use an isolated data directory when testing with mixed versions.
+
+Keep work in progress in Session notes. Use these two requests with a host
+Session and Project identity to propose a lesson and to recall verified guidance.
+
+```json
+{"action":"reflect","scope":"project","kind":"procedure","title":"Release checks","content":"Verify the downloaded artifact.","triggers":["npm release","发布"]}
+```
+
+```json
+{"action":"lessons","scope":"project","query":"npm release"}
+```
+
+Each scope holds up to 128 proposals outside normal search and Dream. They expire
+after seven days. Repeating the same proposal in a Session counts once. Hosts can
+supply evidence via Rust `record_feedback` or the local CLI. Supply a unique
+event ID for each real outcome and reuse it on retries. MCP tool arguments
+cannot supply evidence.
+
+```sh
+jiandu learning pending --data-dir "$ROOT" --scope project --project-id app
+jiandu learning verified --data-dir "$ROOT" --scope project --project-id app --id "$ID" --event build-1
+jiandu learning verified --data-dir "$ROOT" --scope project --project-id app --id "$ID" --event build-2
+jiandu learning maintain --data-dir "$ROOT" --scope project --project-id app
+```
+
+- Explicit `confirmed` promotes a proposal. Facts, decisions, procedures and lessons also qualify when successful checks exceed failures by at least two. Preferences and constraints always require confirmation.
+- `failed` suspends guidance. `corrected` withdraws it. Reconfirm withdrawn or archived lessons explicitly. Submit replacement content separately.
+- `lessons` ranks triggers with BM25, checks the current topic, status and retention, and returns up to three results. Reads never reinforce a claim. Use `query` to inspect historical records.
+- Initial half-lives are 14 days for facts, 90 for decisions and 180 for procedures and lessons. Further verification can extend them to 720 days. Failure shortens them. Preferences and constraints do not decay with age.
+- Activation stops at two half-lives. Run `maintain` to clear expired proposals, mark stale lessons and archive after four half-lives. Supply both Project and Section IDs for Section maintenance.
+- Use `learning forget` with the exact scope and ID only for intentional erasure. It removes that proposal or topic, revisions and derived index entries, and drops the scope's Dream snapshot. This leaves original conversations, other topics and external backups untouched.
+- Existing `write` remains available for confirmed durable facts. Ordinary topics never qualify for proactive lesson recall.
 
 ## Memory scopes
 
@@ -332,8 +371,8 @@ and relationships. A concurrent edit requires rereading history.
 ## Optional agent Skill
 
 The canonical [`jiandu-memory` Skill](skills/jiandu-memory/SKILL.md) teaches a
-host model the lowest-cost query/get/write, Dream, and deterministic maintenance
-workflows. It is optional: Jiandu's live MCP description, schema, and structured
+host model when to recall, reflect, challenge a rule, request erasure and
+maintain memory. It is optional: Jiandu's live MCP description, schema, and structured
 responses remain the correctness contract when the Skill is absent.
 
 Copy or symlink the canonical `skills/jiandu-memory/` directory into one native

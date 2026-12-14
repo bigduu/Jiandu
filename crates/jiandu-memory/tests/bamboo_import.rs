@@ -17,6 +17,7 @@ fn fixture_frontmatter(
     ordinal: usize,
 ) -> DurableMemoryFrontmatter {
     DurableMemoryFrontmatter {
+        learning: None,
         id: id.to_string(),
         title: format!("Imported memory {ordinal}"),
         r#type: if ordinal.is_multiple_of(2) {

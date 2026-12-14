@@ -146,6 +146,9 @@ def assemble(artifacts, output, version):
         "](../crates/jiandu-mcp/src/context.rs)",
         "](https://github.com/bigduu/Jiandu/blob/v{}/crates/jiandu-mcp/src/context.rs)".format(version),
     ).replace(
+        "](../skills/jiandu-memory/SKILL.md)",
+        "](https://github.com/bigduu/Jiandu/blob/v{}/skills/jiandu-memory/SKILL.md)".format(version),
+    ).replace(
         "](../plugin/signing-key.pub)",
         "](https://github.com/bigduu/Jiandu/blob/v{}/plugin/signing-key.pub)".format(version),
     ).encode("utf-8")

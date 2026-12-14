@@ -17,6 +17,7 @@ fn fixture_frontmatter(
     title: &str,
 ) -> DurableMemoryFrontmatter {
     DurableMemoryFrontmatter {
+        learning: None,
         id: id.to_string(),
         title: title.to_string(),
         r#type: DurableMemoryType::Project,

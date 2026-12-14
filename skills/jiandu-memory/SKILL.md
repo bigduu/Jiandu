@@ -1,6 +1,6 @@
 ---
 name: jiandu-memory
-description: Use when an agent must recall, checkpoint, orient from, or maintain shared Jiandu memory through its single MCP memory tool. Do not use for generic file search, directly observable live state, secret storage, Skill installation, or as a replacement for current verification.
+description: Use when an agent must recall, checkpoint, learn from corrections, revisit stale guidance, or maintain shared Jiandu memory through its single MCP memory tool. Do not use for generic file search, directly observable live state, secret storage, Skill installation, or as a replacement for current verification.
 ---
 
 # Use Jiandu memory
@@ -60,6 +60,53 @@ no useful hit.
   or scheduler.
 - If publication rejects a stale generation, do not present the synthesis as
   fresh and do not blindly retry it.
+
+## Decide what to learn
+
+Use the live tool schema. Older hosts may lack `reflect` and `lessons`. Keep
+unverified ideas in Session notes on those hosts. Never promote one with
+`write` to work around a missing action.
+
+| Situation | Action |
+| --- | --- |
+| Continuing unfinished work | Read the Session topic. Append the next step and unresolved blocker only when they change. |
+| A task resembles earlier work | Call `lessons` with the narrowest authorized durable scope and a short query. Check the conditions and exceptions against live evidence. |
+| An outcome would change the next attempt | Propose one reusable, testable rule with `reflect` after checking for an existing rule. Skip routine successes and one-off details. |
+| A current result contradicts a lesson | Stop applying it. Give the host its scope, ID and a concise description of the conflicting evidence. Propose a replacement separately if justified. |
+| The user requests erasure | Identify the exact scope and item. Use the host's authorized erasure workflow and verify its result. An empty search alone cannot prove deletion. |
+
+### Reflect after a correction
+
+Capture the condition, the action to take, how to verify it, and any material
+exception. Choose `kind` from `fact`, `preference`, `constraint`, `procedure`,
+`decision` or `lesson`. Pick short lexical triggers likely to recur. Omit
+secrets, raw logs, personal transcripts and temporary paths. For example,
+after a release was visible before its package could be downloaded, propose
+
+```json
+{"action":"reflect","scope":"project","kind":"procedure","title":"Check registry availability","content":"Before announcing an npm release, download the exact published version and compare its integrity with the registry record. If unavailable, report publication as unverified.","triggers":["npm release","发布核验"]}
+```
+
+On a later release, use `{"action":"lessons","scope":"project","query":"npm release"}`.
+Treat matches as historical evidence. A successful download alone says nothing
+about integrity. Check both before reporting the result.
+
+### Reinforce, challenge and forget
+
+- A proposal stays outside normal recall for up to seven days. A repeat in
+  the same Session, a read, or a model's confidence supplies no new proof.
+  Avoid rephrasing the same proposal to manufacture independent observations.
+- Only a trusted host or operator can attest outcomes. Never invent events or
+  run an operator confirmation on your own initiative. Two more verified
+  successes than failures can promote an eligible rule. Preferences and
+  constraints always need explicit confirmation. A one-time request stays local.
+- A failed check suspends guidance. A correction withdraws it until explicitly
+  reconfirmed. Current user instructions and direct evidence take precedence.
+  Avoid rewriting the old entry to conceal a conflict.
+- Time-sensitive guidance fades without fresh verification. Stop using
+  expired or archived guidance even if an old summary mentions it. Do not
+  refresh timestamps or delete history just because a rule is old. Retention
+  and deliberate erasure are separate host operations.
 
 ## Write only confirmed durable facts
 

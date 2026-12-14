@@ -48,6 +48,7 @@ use super::{
     DurableMemoryType, MemoryRetrievalInput, MemoryScope, SessionState, TemporalGranularity,
 };
 
+pub mod learning;
 mod revisions;
 pub use revisions::{MemoryRevisionEntry, MemoryRevisionHistory};
 
@@ -824,10 +825,17 @@ impl MemoryStore {
         project_key: Option<&str>,
     ) -> io::Result<Option<Arc<PreparedLexicalIndex>>> {
         let project_key = self.require_project_key(scope, project_key)?;
-        let path = self
-            .resolver
-            .indexes_dir(scope, project_key)
-            .join(LEXICAL_INDEX_FILE);
+        self.prepared_terms(scope, project_key, LEXICAL_INDEX_FILE)
+            .await
+    }
+
+    async fn prepared_terms(
+        &self,
+        scope: MemoryScope,
+        project_key: Option<&str>,
+        file: &str,
+    ) -> io::Result<Option<Arc<PreparedLexicalIndex>>> {
+        let path = self.resolver.indexes_dir(scope, project_key).join(file);
         if let Some(index) = self.lexical_cache.current(&path) {
             return Ok(Some(index));
         }
@@ -1479,6 +1487,7 @@ impl MemoryStore {
             _ => None,
         };
         let frontmatter = DurableMemoryFrontmatter {
+            learning: None,
             id: id.clone(),
             title: title.to_string(),
             r#type,
@@ -1734,6 +1743,7 @@ impl MemoryStore {
                 _ => None,
             };
             let frontmatter = DurableMemoryFrontmatter {
+                learning: None,
                 id: new_id.clone(),
                 title: title.to_string(),
                 r#type,
@@ -1926,6 +1936,7 @@ impl MemoryStore {
         let scanned = docs.len();
         let mut items: Vec<BlobScanItem> = docs
             .into_iter()
+            .filter(|doc| doc.frontmatter.learning.is_none())
             .filter(|doc| doc.frontmatter.status == DurableMemoryStatus::Active)
             .filter_map(|doc| {
                 let appended_sections = doc
@@ -1987,6 +1998,7 @@ impl MemoryStore {
         let docs = self.list_memory_documents(scope, project_key).await?;
         let active: Vec<DurableMemoryDocument> = docs
             .into_iter()
+            .filter(|doc| doc.frontmatter.learning.is_none())
             .filter(|doc| doc.frontmatter.status == DurableMemoryStatus::Active)
             .collect();
         let scanned = active.len();
@@ -2224,6 +2236,7 @@ impl MemoryStore {
             .filter_map(|doc| doc.frontmatter.granularity)
             .max();
         let frontmatter = DurableMemoryFrontmatter {
+            learning: None,
             id: new_id.clone(),
             title: title.to_string(),
             r#type,
@@ -2570,6 +2583,12 @@ impl MemoryStore {
         };
         doc = fresh;
 
+        if doc.frontmatter.learning.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "verified content is immutable; correct it and reflect on a new lesson",
+            ));
+        }
         let content = content.trim();
         if content.is_empty() {
             return Err(io::Error::new(
@@ -3430,6 +3449,7 @@ impl MemoryStore {
             .list_memory_documents(scope, project_key)
             .await?
             .into_iter()
+            .filter(|doc| doc.frontmatter.learning.is_none())
             .filter(|doc| {
                 doc.frontmatter.status == DurableMemoryStatus::Active
                     && doc.frontmatter.r#type == r#type
@@ -3693,6 +3713,34 @@ impl MemoryStore {
             indexes_dir.join(LEXICAL_INDEX_FILE),
             json_pretty_bytes(&lexical)?,
         ));
+
+        // A compact projection of verified triggers shares the lexical cache.
+        // Cold orientation must not parse a potentially huge general index.
+        let triggers = LexicalIndex {
+            generated_at: now.clone(),
+            items: docs
+                .iter()
+                .zip(&lexical.items)
+                .filter_map(|(doc, item)| {
+                    let evidence = doc.frontmatter.learning.as_ref()?;
+                    if item.status != DurableMemoryStatus::Active {
+                        return None;
+                    }
+                    Some(LexicalIndexItem {
+                        title: String::new(),
+                        summary: String::new(),
+                        keywords: evidence.triggers.clone(),
+                        entities: Vec::new(),
+                        tags: Vec::new(),
+                        ..item.clone()
+                    })
+                })
+                .collect(),
+        };
+        let trigger_path = indexes_dir.join(learning::TRIGGER_FILE);
+        if !triggers.items.is_empty() || fs::try_exists(&trigger_path).await? {
+            artifacts.push((trigger_path, json_pretty_bytes(&triggers)?));
+        }
 
         let recent = RecentIndex {
             generated_at: now.clone(),

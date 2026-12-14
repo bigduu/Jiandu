@@ -4,7 +4,10 @@ use jiandu_mcp::{MemoryExecutionContext, MemoryServer, serve_stdio, serve_ui};
 use jiandu_memory::import_bamboo_durable_memory;
 use jiandu_memory::memory_store::MemoryStore;
 
+mod learning;
+
 enum AppCommand {
+    Learning(Vec<String>),
     Serve(ServeConfig),
     ImportBamboo(ImportConfig),
     Ui(UiConfig),
@@ -29,6 +32,7 @@ struct UiConfig {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match parse_args(env::args().skip(1))? {
+        AppCommand::Learning(args) => Ok(learning::run(args).await?),
         AppCommand::Serve(config) => {
             let mut context = MemoryExecutionContext::default();
             if let Some(session_id) = config.session_id {
@@ -57,6 +61,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 fn parse_args(arguments: impl IntoIterator<Item = String>) -> io::Result<AppCommand> {
     let mut arguments = arguments.into_iter();
     match arguments.next() {
+        Some(command) if command == "learning" => Ok(AppCommand::Learning(arguments.collect())),
         Some(command) if command == "ui" => parse_ui_args(arguments).map(AppCommand::Ui),
         Some(command) if command == "import-bamboo" => {
             parse_import_args(arguments).map(AppCommand::ImportBamboo)
@@ -193,7 +198,7 @@ fn required_path(value: Option<String>, flag: &str) -> io::Result<PathBuf> {
 
 fn print_help() {
     println!(
-        "Usage:\n  jiandu --data-dir <PATH> [--session-id <ID>] [--project-id <ID>]\n  jiandu ui [--data-dir <PATH>] [--port <PORT>]\n  jiandu import-bamboo --source-data-dir <BAMBOO_DATA_DIR> --data-dir <EMPTY_JIANDU_DATA_DIR>\n\nSession and Project ids are optional defaults. Hosts can supply per-call identities in tools/call _meta[\"io.github.bigduu.jiandu/context\"].\nThe console defaults to ~/.jiandu and an available IPv4 loopback port."
+        "Usage:\n  jiandu --data-dir <PATH> [--session-id <ID>] [--project-id <ID>]\n  jiandu ui [--data-dir <PATH>] [--port <PORT>]\n  jiandu learning <pending|confirmed|verified|failed|corrected|maintain|forget> --data-dir <PATH> --scope <global|project|section> [--project-id ID] [--section-id ID] [--id LESSON] [--event ID]\n  jiandu import-bamboo --source-data-dir <BAMBOO_DATA_DIR> --data-dir <EMPTY_JIANDU_DATA_DIR>\n\nSession and Project ids are optional defaults. Hosts can supply per-call identities in tools/call _meta[\"io.github.bigduu.jiandu/context\"].\nThe console defaults to ~/.jiandu and an available IPv4 loopback port."
     );
 }
 
