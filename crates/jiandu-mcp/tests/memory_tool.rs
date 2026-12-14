@@ -521,6 +521,16 @@ async fn all_actions_parse_classify_and_dispatch_to_the_real_store() {
                 "expected_current_revision":history["history"]["current_revision"]}),
             MutatingSerial,
         ),
+        (
+            "reflect",
+            json!({"action":"reflect","scope":"global","kind":"procedure","title":"Release check","content":"Check the package","triggers":["release"]}),
+            MutatingSerial,
+        ),
+        (
+            "lessons",
+            json!({"action":"lessons","scope":"global","query":"release"}),
+            ReadOnlyParallel,
+        ),
     ];
 
     assert_eq!(cases.len(), MEMORY_ACTIONS.len());
@@ -901,7 +911,17 @@ fn generated_schema_has_complete_actions_value_domains_and_safe_ids() {
     let branches = schema["oneOf"].as_array().expect("tagged enum oneOf");
     assert_eq!(branches.len(), MEMORY_ACTIONS.len());
 
-    let contracts: [(&str, &[&str], &[&str]); 21] = [
+    let contracts: [(&str, &[&str], &[&str]); 23] = [
+        (
+            "reflect",
+            &["action", "content", "kind", "scope", "title", "triggers"],
+            &["action", "content", "kind", "scope", "title", "triggers"],
+        ),
+        (
+            "lessons",
+            &["action", "query", "scope"],
+            &["action", "query", "scope"],
+        ),
         (
             "history",
             &[
@@ -1697,6 +1717,12 @@ async fn rmcp_duplex_lists_only_memory_and_runs_real_write_query_get() {
     );
     let instructions = info.instructions.as_deref().expect("instructions");
     for required_guidance in [
+        "`reflect`",
+        "`lessons`",
+        "Only the host attests outcomes",
+        "require explicit confirmation",
+        "stop applying it",
+        "A recall miss cannot prove deletion",
         "query",
         "get",
         "retrieval_metadata_truncated",

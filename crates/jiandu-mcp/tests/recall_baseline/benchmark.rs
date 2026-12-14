@@ -350,3 +350,69 @@ fn benchmark_stdio_recall() {
         );
     }
 }
+
+/// One real confirmed lesson among 100k unrelated indexed records. Time the
+/// whole stdio path and assert both trigger precision and identity on every call.
+#[tokio::test]
+#[ignore = "large synthetic index"]
+async fn benchmark_learning_recall() {
+    use jiandu_memory::{
+        ProjectId,
+        memory_store::{Experience, Feedback, LearningKind, MemoryStore},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let scope = MemoryScope::Project;
+    let store = MemoryStore::new(dir.path()).for_project(&ProjectId::parse(PROJECT).unwrap());
+    let candidate = store
+        .reflect(
+            scope,
+            "test",
+            Experience {
+                kind: LearningKind::Procedure,
+                title: "发布核验".into(),
+                content: "Inspect downloaded package".into(),
+                triggers: vec!["发布".into(), "npm release".into()],
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .record_feedback(scope, &candidate.id, "review", Feedback::Confirmed)
+        .await
+        .unwrap();
+    let mut index = store
+        .read_lexical_index(scope, Some(PROJECT))
+        .await
+        .unwrap()
+        .unwrap();
+    index.items.extend(benchmark_index(100_000).items);
+    seed_index(dir.path(), PROJECT, &index);
+    drop(index);
+    let mut client = StdioClient::start(dir.path(), &[]);
+    let mut samples = Vec::new();
+    let mut cold = Duration::ZERO;
+    for i in 0..=100 {
+        let term = ["发布", "npm release", "npm", "unrelated"][i % 4];
+        let start = Instant::now();
+        let result = super::success(client.call(
+            json!({"action":"lessons","scope":"project","query":term}),
+            super::project_context(PROJECT),
+        ));
+        let elapsed = start.elapsed();
+        if i == 0 {
+            cold = elapsed;
+        } else {
+            samples.push(elapsed);
+        }
+        if i % 4 < 2 {
+            assert_eq!(result["data"][0]["id"], candidate.id);
+        } else {
+            assert_eq!(result["data"], json!([]));
+        }
+    }
+    samples.sort();
+    println!(
+        "learning: 100001 items, cold {cold:?}, warm p50 {:?}, p95 {:?}, 101/101 matched expectations",
+        samples[49], samples[94]
+    );
+}

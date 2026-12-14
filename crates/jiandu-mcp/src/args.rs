@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The exact action names accepted by Bamboo's unified `memory` tool.
-pub const MEMORY_ACTIONS: [&str; 21] = [
+pub const MEMORY_ACTIONS: [&str; 23] = [
     "session_read",
     "session_append",
     "session_replace",
@@ -24,6 +24,8 @@ pub const MEMORY_ACTIONS: [&str; 21] = [
     "scan_duplicates",
     "history",
     "restore_revision",
+    "reflect",
+    "lessons",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +59,26 @@ pub enum MemoryArgs {
         topic: Option<String>,
     },
     SessionListTopics {},
+    /// Propose a short-lived lesson. Only host evidence can promote it.
+    Reflect {
+        #[schemars(with = "DurableScopeSchema")]
+        scope: String,
+        #[schemars(regex(pattern = "^(fact|preference|constraint|procedure|decision|lesson)$"))]
+        kind: String,
+        #[schemars(length(min = 1, max = 160))]
+        title: String,
+        #[schemars(length(min = 1, max = 1000))]
+        content: String,
+        #[schemars(length(min = 1, max = 12))]
+        triggers: Vec<String>,
+    },
+    /// Read currently applicable, verified lessons. Never counts as feedback.
+    Lessons {
+        #[schemars(with = "DurableScopeSchema")]
+        scope: String,
+        #[schemars(length(min = 1, max = 512))]
+        query: String,
+    },
     /// Recall durable memory. A non-empty short keyword/entity query uses the
     /// derived lexical index and returns compact ranked hits; omit or leave it
     /// empty only for explicit management/filter listing.
@@ -398,6 +420,8 @@ impl MemoryArgs {
             Self::SessionReplace { .. } => "session_replace",
             Self::SessionClear { .. } => "session_clear",
             Self::SessionListTopics {} => "session_list_topics",
+            Self::Reflect { .. } => "reflect",
+            Self::Lessons { .. } => "lessons",
             Self::Query { .. } => "query",
             Self::Get { .. } => "get",
             Self::DreamRead { .. } => "dream_read",
@@ -422,6 +446,7 @@ impl MemoryArgs {
         match self {
             Self::SessionRead { .. }
             | Self::SessionListTopics {}
+            | Self::Lessons { .. }
             | Self::Query { .. }
             | Self::Get { .. }
             | Self::History { .. }

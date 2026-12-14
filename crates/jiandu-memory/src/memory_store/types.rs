@@ -251,6 +251,8 @@ pub struct MemoryRetrievalInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DurableMemoryFrontmatter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learning: Option<super::LearningEvidence>,
     pub id: String,
     pub title: String,
     #[serde(rename = "type")]

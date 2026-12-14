@@ -179,6 +179,41 @@ impl MemoryServer {
                     "topics": topics,
                 }))
             }
+            MemoryArgs::Reflect {
+                scope,
+                kind,
+                title,
+                content,
+                triggers,
+            } => {
+                let scope = parse_durable_scope(&scope, "reflect")?;
+                let session = self.context.require_session_id()?;
+                let access = self.resolve_access(None, scope)?;
+                let kind = serde_json::from_value(Value::String(kind))
+                    .map_err(|e| MemoryError::InvalidArguments(e.to_string()))?;
+                let experience = jiandu_memory::memory_store::Experience {
+                    kind,
+                    title,
+                    content,
+                    triggers,
+                };
+                let data = access
+                    .store
+                    .reflect(scope, session, experience)
+                    .await
+                    .map_err(|e| execution("Reflection failed", e))?;
+                Ok(json!({"action":"reflect", "data":data}))
+            }
+            MemoryArgs::Lessons { scope, query } => {
+                let scope = parse_durable_scope(&scope, "lessons")?;
+                let access = self.resolve_access(None, scope)?;
+                let data = access
+                    .store
+                    .recall_lessons(scope, &query)
+                    .await
+                    .map_err(|e| execution("Lesson recall failed", e))?;
+                Ok(json!({"action":"lessons", "data":data}))
+            }
             MemoryArgs::Query {
                 scope,
                 query,
@@ -984,11 +1019,20 @@ fn document_result(
     body_truncated: bool,
     retrieval_metadata_truncated: bool,
 ) -> Value {
+    // Return evidence counts, never the growing session and event receipt lists.
+    let mut frontmatter = json!(doc.frontmatter);
+    if let Some(evidence) = frontmatter
+        .get_mut("learning")
+        .and_then(|value| value.as_object_mut())
+    {
+        evidence.remove("observations");
+        evidence.remove("outcomes");
+    }
     json!({
         "action": action,
         "id": doc.frontmatter.id,
         "memory": {
-            "frontmatter": doc.frontmatter,
+            "frontmatter": frontmatter,
             "body": doc.body,
             "path": doc.path,
             "body_truncated": body_truncated,

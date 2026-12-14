@@ -10,7 +10,7 @@
 
 - **四个记忆范围。** 会话保留工作进度，分区保存项目内同一分区共享的事实，项目保存项目级决定，
   全局保存跨项目适用的知识。
-- **一个 MCP 工具、21 种操作**：查询、读取、写入、合并、修订历史、重建索引、Dream 概览快照等，都通过
+- **一个 MCP 工具、23 种操作**：查询、读取、写入、合并、修订历史、重建索引、Dream 概览快照等，都通过
   同一个 `memory` 工具完成。
 - **数据就是普通文件**：存放在你指定的一个数据目录里；简牍从不调用模型或远程服务。
 - **本地控制台和逐次调用身份。** `jiandu ui` 可浏览记忆，宿主可在每次 MCP 调用时授权项目、分区和会话身份。
@@ -112,6 +112,7 @@ agent 里问*“我们什么时候发版？”*。全新的数据目录第一次
 
 | 途径 | 可用的功能 |
 | --- | --- |
+| `0.6.0` | 支持反思、经验召回、结果验证和过期衰减，无需向量模型。 |
 | `0.5.2` | 加快重复词法检索和按时间粒度筛选的首查。基准可对照旧版核对检索结果与排序。 |
 | `0.5.1` | 在写入、拆分和合并时拒绝在 Global 创建项目主题。 |
 | `0.5.0` | 本地控制台支持浏览分区记忆和修订历史，并可通过 MCP 恢复持久记忆的旧版本。 |
@@ -128,7 +129,7 @@ agent 里问*“我们什么时候发版？”*。全新的数据目录第一次
 
 - `jiandu-memory` 负责持久化、维护以及词法 / BM25 / 中文检索。
 - `jiandu-mcp` 通过 stdio 把存储暴露为一个名为 `memory` 的 MCP 工具，用 `action` 参数选择
-  21 种记忆操作之一。同一个二进制还提供本地只读的浏览器控制台。
+  23 种记忆操作之一。同一个二进制还提供本地只读的浏览器控制台。
 
 ## 记忆范围
 
@@ -244,6 +245,41 @@ Rust 宿主可以构造 `MemoryExecutionContext::default()`，并使用
 [逐次调用上下文源码](crates/jiandu-mcp/src/context.rs)与[测试](crates/jiandu-mcp/tests/call_context.rs)。共享项目记忆的 agent 使用同一个数据目录和
 同一个项目身份。先查询再写入，持久条目保持简洁，永远不要直接编辑简牍的数据文件。
 
+## 从短期经历中学习
+
+0.6.0 增加了 `reflect` 和 `lessons`。启用学习前，请先升级共享同一数据目录的所有写入端。
+旧客户端编辑条目时可能丢失学习记录。混用版本测试时请使用隔离目录。
+
+工作进度用 `session_*` 保存。一次性要求留在会话里，可复用且尚待验证的经验可以提交为候选。
+下面两个请求分别提出一条经验和查找适用于当前任务的经验。宿主需要提供会话和项目身份。
+
+```json
+{"action":"reflect","scope":"project","kind":"procedure","title":"发布核验","content":"下载并核对已发布制品。","triggers":["发布","npm release"]}
+```
+
+```json
+{"action":"lessons","scope":"project","query":"发布新版本"}
+```
+
+候选按范围隔离，每个范围最多 128 条，7 天后过期。候选不会出现在普通检索或 Dream 中。
+同一会话重复提交只计一次观察。宿主通过 Rust 的 `record_feedback` 或以下本地命令提供证据。
+`--event` 应唯一标识一次实际验证或明确的用户决定，重试时沿用原值。模型不能通过 MCP 自行认证。
+
+```sh
+jiandu learning pending --data-dir "$ROOT" --scope project --project-id app
+jiandu learning verified --data-dir "$ROOT" --scope project --project-id app --id "$ID" --event build-1
+jiandu learning verified --data-dir "$ROOT" --scope project --project-id app --id "$ID" --event build-2
+jiandu learning maintain --data-dir "$ROOT" --scope project --project-id app
+```
+
+- `confirmed` 表示明确确认。事实、决策、流程和教训也可在成功验证数比失败数至少多两次后转为长期记忆。偏好和约束必须明确确认。
+- `failed` 暂停主动提示，`corrected` 撤销旧经验。被纠正或归档的经验须重新明确确认才能启用。更正内容时另提新经验。
+- `lessons` 用 BM25 匹配触发词，再检查原文、状态和保留强度，最多返回三条。查询不会强化记忆。`query` 仍可检索历史状态。
+- 事实、决策、流程和教训的初始半衰期分别为 14、90、180、180 天。再次验证可以延长到 720 天，失败会缩短半衰期。偏好和约束不随时间衰减。
+- 两个半衰期后不再主动提示。运行 `maintain` 会清理过期候选、标记过时经验并在四个半衰期后归档。分区操作需同时指定项目和分区 ID。
+- 仅在明确需要永久删除时使用 `learning forget` 和目标范围、ID。它清除该条候选或长期经验、修订和索引中的对应内容，并移除该范围的 Dream 快照。原始对话、其他条目中的副本及外部备份不在清除范围。
+- 原有 `write` 继续用于明确要求保存的事实。普通条目不会自动获得已验证经验的资格。
+
 ## 本地控制台
 
 ```shell
@@ -281,7 +317,7 @@ jiandu ui --data-dir /absolute/path/to/.jiandu --port 9123
 ## 可选的 agent Skill
 
 标准的 [`jiandu-memory` Skill](skills/jiandu-memory/SKILL.md) 教宿主模型以最低成本完成
-查询/读取/写入、Dream 和确定性维护流程。它是可选的：没有这个 Skill 时，简牍实时的 MCP 描述、
+经验召回、反思、冲突处理、遗忘和记忆维护。它是可选的：没有这个 Skill 时，简牍实时的 MCP 描述、
 schema 和结构化响应仍然是正确性的约定。
 
 把标准的 `skills/jiandu-memory/` 目录复制或软链接到宿主的一个原生位置：

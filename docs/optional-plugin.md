@@ -53,7 +53,13 @@ only package-owned artifacts; removal preserves this root. Close external
 clients before removing/upgrading the executable they use. Their configurations
 remain under the user's control and will need updating after removal.
 
-Global operations need no identity. Project and Session operations require the
+The [Jiandu memory Skill](../skills/jiandu-memory/SKILL.md) describes when to
+propose, verify or retire a lesson. The host must supply a Session for
+`reflect`, even in Global scope. Read applicable rules with `lessons`.
+Only the host or operator can attest outcomes. Upgrade all writers before
+learning in a shared store because an older writer can discard learning metadata.
+
+Global reads need no identity. Project and Session operations require the
 trusted host to provide `_meta["io.github.bigduu.jiandu/context"]` on each
 `tools/call`; sharing a data directory does not grant Project authority.
 For a dedicated process whose host cannot send this metadata, the host can

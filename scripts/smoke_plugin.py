@@ -55,8 +55,13 @@ def smoke(binary, version):
                 raise ValueError("built binary identity differs from the candidate version")
             send({"jsonrpc": "2.0", "method": "notifications/initialized"})
             send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-            if [tool["name"] for tool in receive(2)["tools"]] != ["memory"]:
+            tools = receive(2)["tools"]
+            if [tool["name"] for tool in tools] != ["memory"]:
                 raise ValueError("expected the single Jiandu memory tool")
+            schema = json.dumps(tools[0]["inputSchema"])
+            for action in ("reflect", "lessons"):
+                if json.dumps(action) not in schema or action not in initialized["instructions"]:
+                    raise ValueError(f"missing learning action or instructions for {action}")
             if root.exists():
                 raise ValueError("startup or tool discovery unexpectedly initialized memory")
         finally:
