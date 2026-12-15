@@ -158,6 +158,7 @@ index; the agent should run `rebuild` for that scope and query again.
 
 | Path | Available workflow |
 | --- | --- |
+| `0.8.0` | A trusted plugin host can open a private JSON Lines pipe with `jiandu host-v1 --data-dir /absolute/path`. It binds one data root, accepts project and section context per request and exposes maintenance operations separately from MCP. Never forward arbitrary model input to this pipe. |
 | `0.7.0` | Search terms throughout long entries, supply aliases per query and match complete lesson triggers. |
 | `0.6.0` | Propose and recall lessons, verify outcomes and retire stale guidance without embeddings. |
 | `0.5.2` | Faster repeated lexical recall and faster first queries filtered by time granularity. The benchmark checks the same results and ranking against a baseline. |

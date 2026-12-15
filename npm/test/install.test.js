@@ -107,23 +107,23 @@ function sumsFor(asset, bytes) {
   };
 }
 
-test("release assets match the expected v0.7.0 set", () => {
-  assert.strictEqual(VERSION, "0.7.0");
+test("release assets match the expected v0.8.0 set", () => {
+  assert.strictEqual(VERSION, "0.8.0");
   const darwinArm = releaseFor("darwin", "arm64");
   const darwinIntel = releaseFor("darwin", "x64");
-  assert.strictEqual(darwinArm.asset, "jiandu-v0.7.0-universal-apple-darwin.tar.gz");
+  assert.strictEqual(darwinArm.asset, "jiandu-v0.8.0-universal-apple-darwin.tar.gz");
   assert.deepStrictEqual(darwinArm, darwinIntel);
   assert.strictEqual(darwinArm.kind, "macho");
   assert.strictEqual(darwinArm.format, "tar.gz");
   assert.strictEqual(darwinArm.binaryName, "jiandu");
 
   const windows = releaseFor("win32", "x64");
-  assert.strictEqual(windows.asset, "jiandu-v0.7.0-x86_64-pc-windows-msvc.zip");
+  assert.strictEqual(windows.asset, "jiandu-v0.8.0-x86_64-pc-windows-msvc.zip");
   assert.strictEqual(windows.binaryName, "jiandu.exe");
   assert.strictEqual(windows.kind, "pe");
 
   const linux = releaseFor("linux", "x64");
-  assert.strictEqual(linux.asset, "jiandu-v0.7.0-x86_64-unknown-linux-gnu.tar.gz");
+  assert.strictEqual(linux.asset, "jiandu-v0.8.0-x86_64-unknown-linux-gnu.tar.gz");
   assert.strictEqual(linux.kind, "elf");
   assert.strictEqual(linux.binaryName, "jiandu");
 
@@ -221,7 +221,7 @@ test("server.json and package.json name the same registry entry", () => {
   const pkg = require("../package.json");
   const server = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "server.json"), "utf8"));
   assert.strictEqual(pkg.name, "@bigduu/jiandu");
-  assert.strictEqual(pkg.version, "0.7.0");
+  assert.strictEqual(pkg.version, "0.8.0");
   assert.strictEqual(pkg.mcpName, "io.github.bigduu/jiandu");
   assert.strictEqual(pkg.license, "MIT");
   assert.strictEqual(pkg.publishConfig.access, "public");

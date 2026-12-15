@@ -287,7 +287,7 @@ pub struct DurableMemoryFrontmatter {
     pub retrieval: DurableMemoryRetrieval,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DurableMemoryDocument {
     pub frontmatter: DurableMemoryFrontmatter,
     pub body: String,
@@ -446,7 +446,7 @@ pub struct MemoryMergeResult {
 }
 
 /// One atomic piece produced when splitting a multi-topic "blob" memory.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MemorySplitPiece {
     pub title: String,
     pub r#type: Option<DurableMemoryType>,
