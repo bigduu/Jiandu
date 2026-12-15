@@ -2,16 +2,74 @@
 """Smoke a built/extracted CLI using only a fresh temporary data directory."""
 
 import argparse
+import hashlib
 import json
+import os
+import secrets
 import queue
 import subprocess
 import tempfile
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
+def smoke_shared_encoder(binary):
+    """Prove the shipped executable uses Bamboo even on runners without model files."""
+    key = secrets.token_hex(32)
+    model = "minilm-l12-v2-e8f8c211-zh-en-106185-int8-384-v1"
+    inputs = []
+
+    class Encoder(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, data):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            nonce = self.headers.get("x-bamboo-minilm-nonce", "")
+            if self.path != "/api/v1/local/minilm" or len(nonce) != 64:
+                return self.send_error(400)
+            self.reply(hashlib.sha256((model + nonce + key).encode()).hexdigest().encode())
+
+        def do_POST(self):
+            if self.path != "/api/v1/local/minilm" or self.headers.get("x-bamboo-minilm") != key:
+                return self.send_error(403)
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            if body["model"] != model or body["truncate"] is not True:
+                return self.send_error(400)
+            inputs.extend(body["input"])
+            self.reply(json.dumps({"model": model, "vectors": [[1] + [0] * 383]}).encode())
+
+    source, query = "red mountain", "红山"
+    requests = [
+        {"action": "replace", "semantic": True, "sources": [{"id": "doc", "steps": [{"text": source}]}]},
+        {"action": "query", "query": query, "limit": 1, "chars": 100},
+    ]
+    with ThreadingHTTPServer(("127.0.0.1", 0), Encoder) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            result = subprocess.run([str(binary), "passages"], capture_output=True, check=True, timeout=20,
+                                    env=dict(os.environ, BAMBOO_MINILM_KEY=key,
+                                             BAMBOO_MINILM_PORT=str(server.server_port)),
+                                    input=b"".join(json.dumps(r).encode() + b"\n" for r in requests))
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+    index, hits = map(json.loads, result.stdout.splitlines())
+    if (inputs != [source, query] or index != {"ok": True, "semantic": True, "vectors": 1}
+            or [hit["source"] for hit in hits] != ["doc"]):
+        raise ValueError("release must support shared semantic passages without local weights")
+
+
 def smoke(binary, version):
+    smoke_shared_encoder(binary)
     with tempfile.TemporaryDirectory(prefix="jiandu-plugin-smoke-") as temporary:
         root = Path(temporary) / "memory"
         help_result = subprocess.run([str(binary), "--help"], capture_output=True, text=True, timeout=15, check=True)
@@ -84,4 +142,4 @@ if __name__ == "__main__":
     parser.add_argument("--version", required=True)
     arguments = parser.parse_args()
     smoke(arguments.binary.resolve(strict=True), arguments.version)
-    print("verified CLI help, exact MCP version, one memory tool, and no store initialization")
+    print("verified shared encoder, CLI help, exact MCP version, one memory tool, and no store initialization")
