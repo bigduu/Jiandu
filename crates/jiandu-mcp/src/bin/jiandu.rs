@@ -4,9 +4,11 @@ use jiandu_mcp::{MemoryExecutionContext, MemoryServer, serve_stdio, serve_ui};
 use jiandu_memory::import_bamboo_durable_memory;
 use jiandu_memory::memory_store::MemoryStore;
 
+mod host;
 mod learning;
 
 enum AppCommand {
+    Host(PathBuf),
     Learning(Vec<String>),
     Serve(ServeConfig),
     ImportBamboo(ImportConfig),
@@ -32,6 +34,7 @@ struct UiConfig {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match parse_args(env::args().skip(1))? {
+        AppCommand::Host(root) => Ok(host::serve(root).await?),
         AppCommand::Learning(args) => Ok(learning::run(args).await?),
         AppCommand::Serve(config) => {
             let mut context = MemoryExecutionContext::default();
@@ -61,6 +64,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 fn parse_args(arguments: impl IntoIterator<Item = String>) -> io::Result<AppCommand> {
     let mut arguments = arguments.into_iter();
     match arguments.next() {
+        Some(command) if command == "host-v1" => {
+            if arguments.next().as_deref() != Some("--data-dir") {
+                return Err(invalid_input("host-v1 requires --data-dir PATH"));
+            }
+            let root = required_path(arguments.next(), "--data-dir")?;
+            if !root.is_absolute() || arguments.next().is_some() {
+                return Err(invalid_input(
+                    "host-v1 requires one absolute data directory",
+                ));
+            }
+            Ok(AppCommand::Host(root))
+        }
         Some(command) if command == "learning" => Ok(AppCommand::Learning(arguments.collect())),
         Some(command) if command == "ui" => parse_ui_args(arguments).map(AppCommand::Ui),
         Some(command) if command == "import-bamboo" => {

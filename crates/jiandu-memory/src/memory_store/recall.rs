@@ -3,7 +3,7 @@ use std::io;
 use super::lexical_bm25::{Bm25Corpus, ScoredHit, tokenize};
 use super::{DurableMemoryStatus, LexicalIndex, MemoryScope, MemoryStore, TemporalGranularity};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MemoryRecallCandidate {
     pub id: String,
     pub title: String,
@@ -16,7 +16,7 @@ pub struct MemoryRecallCandidate {
     pub granularity: Option<TemporalGranularity>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MemoryRecallOptions {
     pub shortlist_limit: usize,
     pub include_global_fallback: bool,

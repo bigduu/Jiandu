@@ -123,7 +123,7 @@ def assemble(artifacts, output, version):
         "id": "jiandu",
         "name": "Jiandu shared memory connector",
         "version": version,
-        "description": "Optional CLI/MCP connector for other clients. Bodhi keeps its built-in memory.",
+        "description": "Jiandu memory plugin for trusted hosts and stdio MCP clients.",
         "platforms": list(TARGETS),
         "provides": {},
         "artifacts": {},

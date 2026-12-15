@@ -1,10 +1,13 @@
-# Optional Jiandu connector plugin
+# Jiandu plugin
 
-Bodhi keeps its native `jiandu-memory` integration whether or not this plugin is
-installed. The optional plugin installs the independent `jiandu` CLI for other
-MCP clients and the read-only console. Its `provides` is empty: installation does
-not register another memory server in Bamboo, start a service, enable a Skill,
-initialize memory, or change any client's configuration.
+Bamboo hosts using the plugin protocol require Jiandu 0.8.0 or newer.
+Older releases with native memory can continue to use the same data directory.
+The signed executable supports trusted hosts through the private command
+`jiandu host-v1 --data-dir /absolute/path`, external MCP clients through
+the default command and the read-only console through `ui`. Never forward
+model requests directly to host-v1. It includes maintenance and feedback
+operations reserved for the host. Empty `provides` prevents duplicate MCP
+registration. Installation alone does not start a service or migrate data.
 
 This repository supplies the producer. Candidate artifacts are not a published
 release or an active plugin-center entry. A maintainer must publish a new,
@@ -47,7 +50,7 @@ Configure an external client, for example with a generic MCP JSON configuration:
 
 Replace both paths with the user's actual paths. On Windows JSON must escape
 backslashes, for example `C:\\Users\\you\\.jiandu`, or use forward slashes.
-Every client and Bodhi's native integration must use the same canonical
+Every client and the plugin host must use the same canonical
 Jiandu-owned data root, normally `~/.jiandu`. Installation and removal touch
 only package-owned artifacts; removal preserves this root. Close external
 clients before removing/upgrading the executable they use. Their configurations
@@ -68,7 +71,7 @@ Never ask the model to invent an identity or move Project facts to Global to
 bypass missing authority. See the [host context implementation](../crates/jiandu-mcp/src/context.rs).
 Stdio MCP is the CLI's default mode: use `--data-dir` directly, without a `mcp`
 subcommand. The copyable baseline configuration grants no Project or Session
-identity. A host must derive the data root from its active native memory store,
+identity. A host must derive the data root from its active memory configuration,
 so an explicitly configured root is shared rather than guessed again.
 
 The installed CLI can also run a local read-only console:
