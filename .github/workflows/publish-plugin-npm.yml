@@ -68,7 +68,7 @@ jobs:
       needs.prepare.outputs.version != '' &&
       (github.event_name == 'workflow_run' || inputs.operation == 'publish' || inputs.operation == 'activate')
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 18
     environment: npm-plugin
     concurrency:
       group: jiandu-plugin-npm-publisher
