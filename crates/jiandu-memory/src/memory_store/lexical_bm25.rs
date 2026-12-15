@@ -145,6 +145,21 @@ struct PreparedGroup {
     postings: HashMap<String, Vec<Posting>>,
 }
 
+impl PreparedGroup {
+    fn push(&mut self, bag: HashMap<String, f64>) {
+        let row = self.lengths.len();
+        let length = bag.values().sum::<f64>();
+        self.lengths.push(length);
+        self.total_length += length;
+        for (term, frequency) in bag {
+            self.postings
+                .entry(term)
+                .or_default()
+                .push(Posting { row, frequency });
+        }
+    }
+}
+
 #[derive(Debug)]
 struct ScoringDocument {
     group: usize,
@@ -204,6 +219,29 @@ pub(super) struct Bm25Corpus {
 }
 
 impl Bm25Corpus {
+    /// A single authorized snapshot, with insertion order for equal scores.
+    pub(super) fn passages<'a>(rows: impl Iterator<Item = (&'a str, &'a str)>) -> Self {
+        let mut batch = PreparedGroup::default();
+        for (title, text) in rows {
+            batch.push(field_weighted_bag(title, &[], &[], &[], text));
+        }
+        let n = batch.lengths.len();
+        Self {
+            docs: (0..n)
+                .map(|tie_rank| ScoringDocument { group: 0, tie_rank })
+                .collect(),
+            groups: vec![Group {
+                facets: Facets {
+                    kind: DurableMemoryType::Reference,
+                    status: DurableMemoryStatus::Active,
+                    granularity: None,
+                },
+                documents: (0..n).collect(),
+                prepared: OnceLock::from(batch),
+            }],
+        }
+    }
+
     pub(super) fn new(items: &[LexicalIndexItem]) -> Self {
         let mut docs = Vec::with_capacity(items.len());
         let mut groups = Vec::<Group>::new();
@@ -273,7 +311,7 @@ impl Bm25Corpus {
                     lengths: Vec::with_capacity(group.documents.len()),
                     ..PreparedGroup::default()
                 };
-                for (row, &document) in group.documents.iter().enumerate() {
+                for &document in &group.documents {
                     let item = &items[document];
                     let bag = field_weighted_bag(
                         &item.title,
@@ -282,16 +320,7 @@ impl Bm25Corpus {
                         &item.entities,
                         &item.summary,
                     );
-                    let length = bag.values().sum::<f64>();
-                    prepared.lengths.push(length);
-                    prepared.total_length += length;
-                    for (term, frequency) in bag {
-                        prepared
-                            .postings
-                            .entry(term)
-                            .or_default()
-                            .push(Posting { row, frequency });
-                    }
+                    prepared.push(bag);
                 }
                 prepared
             });

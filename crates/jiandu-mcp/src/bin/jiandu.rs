@@ -6,8 +6,10 @@ use jiandu_memory::memory_store::MemoryStore;
 
 mod host;
 mod learning;
+mod passages;
 
 enum AppCommand {
+    Passages,
     Host(PathBuf),
     Learning(Vec<String>),
     Serve(ServeConfig),
@@ -34,6 +36,7 @@ struct UiConfig {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match parse_args(env::args().skip(1))? {
+        AppCommand::Passages => Ok(passages::run(io::stdin().lock(), io::stdout().lock())?),
         AppCommand::Host(root) => Ok(host::serve(root).await?),
         AppCommand::Learning(args) => Ok(learning::run(args).await?),
         AppCommand::Serve(config) => {
@@ -75,6 +78,14 @@ fn parse_args(arguments: impl IntoIterator<Item = String>) -> io::Result<AppComm
                 ));
             }
             Ok(AppCommand::Host(root))
+        }
+        Some(command) if command == "passages" => {
+            if arguments.next().is_some() {
+                return Err(invalid_input(
+                    "passages reads JSON lines and takes no arguments",
+                ));
+            }
+            Ok(AppCommand::Passages)
         }
         Some(command) if command == "learning" => Ok(AppCommand::Learning(arguments.collect())),
         Some(command) if command == "ui" => parse_ui_args(arguments).map(AppCommand::Ui),
@@ -213,7 +224,7 @@ fn required_path(value: Option<String>, flag: &str) -> io::Result<PathBuf> {
 
 fn print_help() {
     println!(
-        "Usage:\n  jiandu --data-dir <PATH> [--session-id <ID>] [--project-id <ID>]\n  jiandu ui [--data-dir <PATH>] [--port <PORT>]\n  jiandu learning <pending|confirmed|verified|failed|corrected|maintain|forget> --data-dir <PATH> --scope <global|project|section> [--project-id ID] [--section-id ID] [--id LESSON] [--event ID]\n  jiandu import-bamboo --source-data-dir <BAMBOO_DATA_DIR> --data-dir <EMPTY_JIANDU_DATA_DIR>\n\nSession and Project ids are optional defaults. Hosts can supply per-call identities in tools/call _meta[\"io.github.bigduu.jiandu/context\"].\nThe console defaults to ~/.jiandu and an available IPv4 loopback port."
+        "Usage:\n  jiandu --data-dir <PATH> [--session-id <ID>] [--project-id <ID>]\n  jiandu ui [--data-dir <PATH>] [--port <PORT>]\n  jiandu passages < requests.jsonl\n  jiandu learning <pending|confirmed|verified|failed|corrected|maintain|forget> --data-dir <PATH> --scope <global|project|section> [--project-id ID] [--section-id ID] [--id LESSON] [--event ID]\n  jiandu import-bamboo --source-data-dir <BAMBOO_DATA_DIR> --data-dir <EMPTY_JIANDU_DATA_DIR>\n\nSession and Project ids are optional defaults. Hosts can supply per-call identities in tools/call _meta[\"io.github.bigduu.jiandu/context\"].\nThe console defaults to ~/.jiandu and an available IPv4 loopback port."
     );
 }
 

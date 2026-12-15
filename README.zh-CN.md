@@ -3,8 +3,8 @@
 [English](README.md) · [简体中文](README.zh-CN.md)
 
 **给你所有的编程 agent 一份共享记忆。** Claude Code、Codex、Cursor 和 Claude Desktop
-可以读写同一份本地记忆，在一个工具里记下的决定，换到另一个工具也能查到。不需要向量数据库，
-也不调用 embedding API：直接对本地文件做确定性的 BM25 检索，支持中文分词。
+可以读写同一份本地记忆，在一个工具里记下的决定，换到另一个工具也能查到。默认 MCP 检索直接对本地文件
+做确定性的 BM25 检索，支持中文分词，无需模型或向量数据库。
 
 [记忆检索评测](#记忆检索评测) · [下载](https://github.com/bigduu/Jiandu/releases/latest) · [Bodhi](https://github.com/bigduu/Zenith) 组件之一 · [Bodhi 桌面版](https://github.com/bigduu/Bodhi-AI/releases/latest) · [MIT 开源](LICENSE)
 
@@ -12,7 +12,7 @@
   全局保存跨项目适用的知识。
 - **一个 MCP 工具、23 种操作**：查询、读取、写入、合并、修订历史、重建索引、Dream 概览快照等，都通过
   同一个 `memory` 工具完成。
-- **数据就是普通文件**：存放在你指定的一个数据目录里；简牍从不调用模型或远程服务。
+- **数据就是普通文件**：存放在你指定的一个数据目录里；默认记忆操作无需调用模型或远程服务。
 - **本地控制台和逐次调用身份。** `jiandu ui` 可浏览记忆，宿主可在每次 MCP 调用时授权项目、分区和会话身份。
 
 <p align="center"><img src="docs/demos/memory-console.gif" alt="简牍在演示项目中搜索发布清单并打开保存的记忆。" width="720"></p>
@@ -288,6 +288,38 @@ Rust 宿主可以构造 `MemoryExecutionContext::default()`，并使用
 简牍将原文和附加词放在一起检索并排序，匹配其中任一词即可参与召回。简牍不会自动翻译，也不会把别名写入记忆。
 省略 `aliases` 或传入 `[]` 时，原有查询和列表行为保持不变。提供别名时，原始查询和每个别名都须包含非空白字符。
 最多可传 8 个别名，合计上限为 512 个 Unicode 字符，包含每个别名前的一个分隔空格。翻页时应传入相同的查询和别名。
+
+## 可选的中英双语片段检索
+
+使用 `cargo build --release --locked --features local-semantic --bin jiandu` 构建后，
+可以在 `jiandu passages` 中按需启用语义排序。MCP 和 `host-v1` 的协议和检索行为保持不变。
+
+在 Bamboo 主机的 `~/.bamboo/models/minilm-zh-en-v1/` 安装 Nova 的中英文裁剪包
+（66,888,698 字节）。要和 Nova 共用同一个编码器，启动 Bamboo 和受信任的客户端时注入相同的
+`BAMBOO_MINILM_KEY`（每次会话随机生成 32 字节，编码为 64 位十六进制字符串）。
+请勿将密钥写入日志或命令行参数。回环端口默认为 9562，可用 `BAMBOO_MINILM_PORT` 覆盖。
+仅传入允许 Bamboo 处理的内容。简牍每批最多发送八段查询或步骤文本的前缀，在本进程内排序。
+
+向同一个 `jiandu passages` 进程依次发送以下两行。
+
+```jsonl
+{"action":"replace","semantic":true,"sources":[{"id":"trip","steps":[{"text":"The train leaves the railway station at noon."}]}]}
+{"action":"query","query":"火车什么时候离开车站？","limit":3,"chars":300,"distinct_sources":true}
+```
+
+每次替换都会清除旧数据，并需重新声明是否启用语义检索。未编译该特性、模型不兼容或建索引失败时，
+返回 `"semantic":false`，仍可使用 BM25。查询编码失败也会回退到 BM25。
+只要设置过任一会话变量，即使配置无效也不会在客户端加载模型。两个变量都未设置时，
+独立模式会在客户端主目录校验同一裁剪包。仅在裁剪包目录不存在时才尝试原版多语种
+`~/.bamboo/models/minilm/`，并校验两份文件的大小和摘要。
+
+每个非空步骤仅对标题和首个片段编码，最多 64 个词元，其余片段仍可按词检索。
+可在 `"semantic":true` 时增加 `"fixed_lexical_weight":true`，让词汇重叠较少的查询保留完整的
+BM25 权重。每次查询最多返回 20 个片段，每段最多 2,048 个字符。仅凭相似度无法判断否定语义。
+
+Rust 调用方可用 `Arc` 共享 `MiniLm::shared()` 的结果，在阻塞线程运行 `PassageIndex::enable_semantic` 和查询。
+`MemoryStore::semantic_snapshot` 只读取单个记忆范围现有索引中仍有效的标题和摘要。
+权限或内容变更后要重建快照，返回结果前再次检查授权。
 
 ## 从短期经历中学习
 
