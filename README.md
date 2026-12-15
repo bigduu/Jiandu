@@ -4,9 +4,8 @@
 
 **One shared memory for all your coding agents.** Claude Code, Codex, Cursor
 and Claude Desktop can read and write the same local memory store, so a
-decision recorded in one tool can be recalled in the next. No vector database
-and no embedding API: recall is deterministic BM25 search with CJK support over
-local files.
+decision recorded in one tool can be recalled in the next. The default MCP recall uses deterministic BM25
+search with CJK support over local files and requires no model or vector database.
 
 [Memory benchmarks](#memory-benchmarks) · [Releases](https://github.com/bigduu/Jiandu/releases/latest) · Part of [Bodhi](https://github.com/bigduu/Zenith) · [Bodhi desktop app](https://github.com/bigduu/Bodhi-AI/releases/latest) · [MIT](LICENSE)
 
@@ -15,8 +14,8 @@ local files.
   Global holds knowledge useful across projects.
 - **One MCP tool, 23 actions:** query, get, write, merge, revisions, rebuild, Dream
   orientation snapshots and more, behind a single `memory` tool.
-- **Your data stays in plain files:** one data directory you choose; Jiandu
-  never calls a model or a remote service.
+- **Your data stays in plain files:** choose one data directory. Default
+  memory operations run locally without calling any model or remote service.
 - **Local console and per-call identity.** `jiandu ui` browses memory, and
   hosts can authorize Project, Section, and Session identity on each MCP call.
 
@@ -196,6 +195,47 @@ aliases to memory. Omit `aliases` or send `[]` for the original behavior.
 Supply up to eight nonblank strings with a nonblank query. The combined text,
 including one space per alias, is limited to 512 Unicode characters.
 Repeat the same terms when paging through results.
+
+## Optional bilingual passage search
+
+Build with `cargo build --release --locked --features local-semantic --bin jiandu`.
+This adds opt-in semantic ranking to `jiandu passages`. MCP and `host-v1` keep
+their existing protocols and search behavior.
+
+Install Nova’s 66,888,698-byte Chinese and English pack in
+`~/.bamboo/models/minilm-zh-en-v1/` on the Bamboo host. For a single encoder
+shared with Nova, launch Bamboo and trusted clients with the same fresh
+`BAMBOO_MINILM_KEY` (32 random bytes as 64 hex digits). Keep it out of logs and
+arguments. Set `BAMBOO_MINILM_PORT` to override the default loopback port 9562.
+Only send content that Bamboo is authorized to process. Jiandu sends prefixes
+of query and step text in batches of up to eight, keeping ranking in Jiandu.
+
+Send both lines to one `jiandu passages` process.
+
+```jsonl
+{"action":"replace","semantic":true,"sources":[{"id":"trip","steps":[{"text":"The train leaves the railway station at noon."}]}]}
+{"action":"query","query":"火车什么时候离开车站？","limit":3,"chars":300,"distinct_sources":true}
+```
+
+A replacement discards prior evidence and requires a fresh opt-in. On missing
+features, incompatible packs or failed indexing the response reports
+`"semantic":false` and BM25 remains available. A failed query embedding also
+falls back to BM25. Either session variable disables standalone loading, even
+when invalid. Without both variables the standalone encoder verifies the
+same pack in the client’s home. Only when its directory is absent will it try
+the original verified multilingual pack in `~/.bamboo/models/minilm/`.
+
+Each nonempty step contributes a vector from its title and first chunk, up to
+64 tokens. Later chunks remain lexically searchable. Use
+`"fixed_lexical_weight":true` alongside `"semantic":true` to keep full BM25
+weight even for sparse lexical overlap. Each query returns at most 20 excerpts
+of up to 2,048 characters. Similarity alone cannot resolve negation.
+
+Rust callers can share an `Arc<MiniLm>` from `MiniLm::shared()` across
+`PassageIndex::enable_semantic` calls. Run blocking work outside async workers.
+`MemoryStore::semantic_snapshot` reads active titles and summaries from a
+single scope’s existing index. Rebuild snapshots after changes to access or
+content and check authorization before returning hits.
 
 ## Learning from experience
 
@@ -466,7 +506,7 @@ Jiandu publishes the body and metadata atomically and rejects the result if
 canonical memory changed meanwhile. A missing generation marker after upgrading
 an existing store requires one `rebuild` for that authorized scope. For factual
 decisions, always use `query`/`get` and current tools; Dream is only a cheap first
-orientation. Jiandu never selects or calls a model/provider and does not schedule
+orientation. Dream never selects or calls a model/provider and does not schedule
 Dream generation.
 
 ## One-time import from Bamboo
