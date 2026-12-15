@@ -103,20 +103,59 @@ class PluginNpmTests(unittest.TestCase):
         npm.publish(self.archive, "0.9.0", self.digest)
         run.assert_not_called()
 
+    @patch("plugin_npm.published_tags")
     @patch("plugin_npm.subprocess.run")
     @patch("plugin_npm.registry", return_value={"version": "0.8.0"})
     @patch("plugin_npm.already_published")
-    def test_provenance_tag_and_post_publish_checks(self, existing, registry, run):
+    def test_provenance_tag_and_post_publish_checks(self, existing, registry, run, tags):
         for version, tag in [("0.9.0", "latest"), (npm.ACTIVATION, "oidc-check")]:
             existing.side_effect = [False, True]
+            tags.return_value = {"latest": "0.8.0", tag: version}
             npm.publish(self.archive, version, self.digest)
             args = run.call_args.args[0]
             self.assertEqual(args[:2], ["npm", "publish"])
             self.assertEqual(args[args.index("--tag") + 1], tag)
             self.assertIn("--provenance", args)
             self.assertIn("--ignore-scripts", args)
+            self.assertIn("--fetch-retries=0", args)
             existing.assert_called_with(version, self.data)
-        existing.side_effect = [False, True]
-        registry.side_effect = [{"version": "0.8.0"}, {"version": npm.ACTIVATION}]
+        existing.side_effect = [False]
+        tags.return_value = {"latest": npm.ACTIVATION, "oidc-check": npm.ACTIVATION}
         with self.assertRaisesRegex(ValueError, "latest changed"):
             npm.publish(self.archive, npm.ACTIVATION, self.digest)
+
+    @patch("plugin_npm.time.sleep")
+    @patch("plugin_npm.published_tags")
+    @patch("plugin_npm.subprocess.run")
+    @patch("plugin_npm.registry", return_value={"version": "0.8.0"})
+    @patch("plugin_npm.already_published")
+    def test_delayed_tag_version_and_tarball_only_upload_once(self, existing, registry, run, tags, sleep):
+        missing = npm.urllib.error.HTTPError("test", 404, "Not Found", {}, None)
+        unavailable = npm.urllib.error.HTTPError("test", 503, "Unavailable", {}, None)
+        pending = {"latest": "0.8.0"}
+        ready = {**pending, "oidc-check": npm.ACTIVATION}
+        tags.side_effect = [pending, unavailable, pending, ready, ready, ready]
+        existing.side_effect = [False, False, missing, True]
+        npm.publish(self.archive, npm.ACTIVATION, self.digest)
+        run.assert_called_once()
+        self.assertEqual(sleep.call_count, 5)
+        self.assertEqual(existing.call_count, 4)
+
+    @patch("plugin_npm.time.sleep")
+    @patch("plugin_npm.published_tags", return_value={"latest": "0.8.0"})
+    @patch("plugin_npm.time.monotonic", side_effect=[0, 1, 539, 540])
+    def test_stale_stable_tag_hits_bounded_deadline(self, monotonic, tags, sleep):
+        with self.assertRaisesRegex(TimeoutError, "still unavailable"):
+            npm.wait_for_publication("0.9.0", self.data, "latest", "0.8.0")
+        sleep.assert_called_once_with(1)
+
+    @patch("plugin_npm.time.sleep")
+    @patch("plugin_npm.published_tags", return_value={"latest": "0.9.0"})
+    @patch("plugin_npm.already_published")
+    def test_permanent_registry_or_digest_errors_fail_immediately(self, existing, tags, sleep):
+        existing.side_effect = [npm.urllib.error.HTTPError("test", 403, "Forbidden", {}, None),
+                                ValueError("npm integrity mismatch")]
+        for error in (npm.urllib.error.HTTPError, ValueError):
+            with self.assertRaises(error):
+                npm.wait_for_publication("0.9.0", self.data, "latest", "0.8.0")
+        sleep.assert_not_called()

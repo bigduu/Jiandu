@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -192,6 +193,40 @@ def prepare(event, path):
             print(f"version={version}\nintegrity={integrity(data)}", file=output)
 
 
+def published_tags():
+    url = REGISTRY + "/@bigduu%2fjiandu-plugin"
+    request = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        record = json.load(response)
+    if record["name"] != PACKAGE:
+        raise ValueError("unexpected registry identity")
+    return record["dist-tags"]
+
+
+def wait_for_publication(version, data, tag, latest):
+    # npm can accept the upload several minutes before the public registry updates.
+    # Only retry reads. An integrity failure or a changed activation baseline is final.
+    deadline = time.monotonic() + 9 * 60
+    while time.monotonic() < deadline:
+        try:
+            tags = published_tags()
+            if tag != "latest" and tags.get("latest") != latest:
+                raise ValueError("npm latest changed unexpectedly")
+            if tags.get(tag) == version and already_published(version, data):
+                return
+            reason = "waiting for tag, version and archive"
+        except urllib.error.HTTPError as error:
+            if error.code not in (404, 429) and not 500 <= error.code < 600:
+                raise
+            reason = f"registry HTTP {error.code}"
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead) as error:
+            reason = str(error)
+        remaining = max(0, deadline - time.monotonic())
+        print(f"{PACKAGE}@{version} accepted, {reason} ({remaining:.0f}s remaining)", flush=True)
+        time.sleep(min(15, remaining))
+    raise TimeoutError(f"npm accepted {PACKAGE}@{version} but {tag} or its archive is still unavailable")
+
+
 def publish(path, version, expected):
     data = path.read_bytes()
     if version != ACTIVATION:
@@ -208,14 +243,9 @@ def publish(path, version, expected):
     elif tuple(map(int, version.split("."))) <= tuple(map(int, latest.split("."))):
         raise ValueError("stable version must be newer than latest")
     subprocess.run(["npm", "publish", str(path.resolve()), "--access", "public", "--provenance",
-                    "--ignore-scripts", "--registry", REGISTRY, "--tag", tag], check=True, timeout=180)
-    for attempt in range(6):
-        if already_published(version, data):
-            if tag != "latest" and registry("latest")["version"] != latest:
-                raise ValueError("npm latest changed unexpectedly")
-            return
-        time.sleep(5)
-    raise ValueError("published version missing from npm")
+                    "--ignore-scripts", "--fetch-retries=0", "--registry", REGISTRY, "--tag", tag],
+                   check=True, timeout=180)
+    wait_for_publication(version, data, tag, latest)
 
 
 if __name__ == "__main__":
