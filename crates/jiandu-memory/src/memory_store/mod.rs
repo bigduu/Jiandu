@@ -404,6 +404,44 @@ pub fn extract_keywords(title: &str, content: &str, tags: &[String]) -> Vec<Stri
     seen.into_iter().take(MAX_MEMORY_KEYWORDS).collect()
 }
 
+/// Project a topic into the derived lexical index. The frontmatter budget
+/// limits hints shown to callers, not the searchable vocabulary of a document.
+/// Keep one row per topic so that evidence in multiple passages competes for
+/// only one result slot. Old indexes gain coverage on rebuild or next write.
+#[must_use]
+pub fn lexical_index_keywords(hints: &[String], body: &str) -> Vec<String> {
+    let mut indexed = hints.to_vec();
+    // The summary already covers short bodies. Tokenize the entire longer
+    // body together so neither a Latin word nor a CJK bigram is split at 240.
+    if body.chars().nth(240).is_none() {
+        return indexed;
+    }
+    let mut remaining: BTreeSet<_> = lexical_bm25::tokenize(body)
+        .into_iter()
+        .filter(|term| term.chars().count() <= MAX_MEMORY_QUERY_CHARS)
+        .collect();
+    for hint in hints {
+        for term in lexical_bm25::tokenize(hint) {
+            remaining.remove(&term);
+        }
+    }
+    // Space is a tokenizer boundary for both Latin and CJK. Store the
+    // supplemental vocabulary as a single multi-term field so a cold read
+    // does not allocate a String for each extra token. Hints keep their
+    // original multiplicity and boosts. This is never used for triggers.
+    if !remaining.is_empty() {
+        let mut extra = String::new();
+        for term in remaining {
+            if !extra.is_empty() {
+                extra.push(' ');
+            }
+            extra.push_str(&term);
+        }
+        indexed.push(extra);
+    }
+    indexed
+}
+
 pub fn detect_entities(title: &str, content: &str) -> Vec<String> {
     let mut entities = BTreeSet::new();
     for token in format!("{}\n{}", title, content)
@@ -824,6 +862,20 @@ pub fn summary_json(items: usize, total: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_terms_preserve_weighted_frequencies_and_cjk_boundaries() {
+        let hints = vec!["Build lane".to_owned(), "lane".to_owned()];
+        let body = format!("{} ＡＢＣ abc 中文 检索 中文 lane", "Build ".repeat(45));
+        let packed = lexical_index_keywords(&hints, &body);
+        assert_eq!(&packed[..2], &hints);
+        assert_eq!(packed.len(), 3);
+        let mut separate = hints.clone();
+        separate.extend(["abc", "中文", "检索"].map(str::to_owned));
+        let bag = |words: &[String]| lexical_bm25::field_weighted_bag("", words, &[], &[], "");
+        assert_eq!(bag(&packed), bag(&separate));
+        assert_eq!(lexical_index_keywords(&hints, "brief"), hints);
+    }
 
     #[test]
     fn yaml_backend_frontmatter_preserves_canonical_bytes_and_typed_values() {

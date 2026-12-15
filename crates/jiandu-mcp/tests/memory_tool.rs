@@ -969,6 +969,7 @@ fn generated_schema_has_complete_actions_value_domains_and_safe_ids() {
             "query",
             &[
                 "action",
+                "aliases",
                 "filters",
                 "options",
                 "project_key",
@@ -1156,6 +1157,9 @@ fn generated_schema_has_complete_actions_value_domains_and_safe_ids() {
         &branch(&schema, "purge")["properties"]["mode"],
         &["active", "stale", "superseded", "contradicted", "archived"],
     );
+    let aliases = &branch(&schema, "query")["properties"]["aliases"];
+    assert_eq!(aliases["maxItems"], 8);
+    assert_eq!(aliases["items"]["type"], "string");
     let filter_schema =
         referenced_schema(&schema, &branch(&schema, "query")["properties"]["filters"]);
     assert_enum(

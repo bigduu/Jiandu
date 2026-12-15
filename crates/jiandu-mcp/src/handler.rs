@@ -9,10 +9,10 @@ use jiandu_memory::{
     ProjectId,
     memory_store::{
         DEFAULT_SESSION_TOPIC, DurableMemoryDocument, DurableMemoryStatus, DurableMemoryType,
-        MAX_MAX_CHARS, MAX_MEMORY_ENTITIES, MAX_MEMORY_KEYWORDS, MAX_QUERY_LIMIT,
-        MemoryQueryOptions, MemoryRetrievalInput, MemoryScope, MemorySplitPiece, MemoryStore,
-        TemporalGranularity, count_chars, normalize_retrieval_terms, normalize_tags, summary_json,
-        truncate_chars, validate_memory_id as validate_store_memory_id,
+        MAX_MAX_CHARS, MAX_MEMORY_ENTITIES, MAX_MEMORY_KEYWORDS, MAX_MEMORY_QUERY_CHARS,
+        MAX_QUERY_LIMIT, MemoryQueryOptions, MemoryRetrievalInput, MemoryScope, MemorySplitPiece,
+        MemoryStore, TemporalGranularity, count_chars, normalize_retrieval_terms, normalize_tags,
+        summary_json, truncate_chars, validate_memory_id as validate_store_memory_id,
     },
 };
 use serde_json::{Value, json};
@@ -217,12 +217,14 @@ impl MemoryServer {
             MemoryArgs::Query {
                 scope,
                 query,
+                aliases,
                 filters,
                 project_key,
                 options,
             } => {
                 let scope = parse_durable_scope(&scope, "query")?;
                 let access = self.resolve_access(project_key.as_deref(), scope)?;
+                let query = query_with_aliases(query, aliases)?;
                 let options = MemoryQueryOptions {
                     limit: options
                         .as_ref()
@@ -918,6 +920,41 @@ fn parse_status(value: &str) -> Result<DurableMemoryStatus, MemoryError> {
             "invalid status '{other}'; expected one of: active, stale, superseded, contradicted, archived"
         ))),
     }
+}
+
+fn query_with_aliases(
+    query: Option<String>,
+    aliases: Vec<String>,
+) -> Result<Option<String>, MemoryError> {
+    if aliases.is_empty() {
+        return Ok(query);
+    }
+    let mut query = query
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| MemoryError::InvalidArguments("aliases require a nonblank query".into()))?;
+    if aliases.len() > 8 {
+        return Err(MemoryError::InvalidArguments(
+            "at most 8 aliases are allowed".into(),
+        ));
+    }
+    let mut length = count_chars(&query);
+    for alias in aliases {
+        let alias = alias.trim();
+        if alias.is_empty() {
+            return Err(MemoryError::InvalidArguments(
+                "aliases must be nonblank".into(),
+            ));
+        }
+        length += 1 + count_chars(alias);
+        if length > MAX_MEMORY_QUERY_CHARS {
+            return Err(MemoryError::InvalidArguments(format!(
+                "query with aliases exceeds {MAX_MEMORY_QUERY_CHARS} characters"
+            )));
+        }
+        query.push(' ');
+        query.push_str(alias);
+    }
+    Ok(Some(query))
 }
 
 fn parse_query_filters(filters: Option<&QueryFilters>) -> Result<FilterSets, MemoryError> {
