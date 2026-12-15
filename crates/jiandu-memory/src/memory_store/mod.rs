@@ -10,8 +10,11 @@ mod bound_project;
 pub mod freshness;
 mod lexical_bm25;
 mod lexical_cache;
+pub mod passages;
 pub mod paths;
 pub mod recall;
+#[cfg(feature = "local-semantic")]
+pub mod semantic;
 pub mod store;
 pub mod types;
 
