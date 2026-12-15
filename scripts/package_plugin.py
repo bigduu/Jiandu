@@ -98,7 +98,8 @@ def verify_artifact(path, platform, expected_sha256):
             if len(entries) != 1 or entries[0].filename != filename:
                 raise ValueError("archive must contain only the root executable " + filename)
             entry = entries[0]
-            if (entry.external_attr >> 16) & 0o170000 != 0o100000 or not archive.read(entry):
+            binary = archive.read(entry)
+            if (entry.external_attr >> 16) & 0o170000 != 0o100000 or not binary:
                 raise ValueError("archive executable must be a non-empty regular file")
     else:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
@@ -108,8 +109,10 @@ def verify_artifact(path, platform, expected_sha256):
             entry = entries[0]
             if not entry.isfile() or not entry.mode & 0o111 or entry.size == 0:
                 raise ValueError("archive executable must be a non-empty executable regular file")
-            if len(archive.extractfile(entry).read()) != entry.size:
+            binary = archive.extractfile(entry).read()
+            if len(binary) != entry.size:
                 raise ValueError("archive executable is truncated")
+    return binary
 
 
 def json_bytes(value):
