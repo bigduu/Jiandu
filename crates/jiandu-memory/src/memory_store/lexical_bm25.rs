@@ -105,7 +105,7 @@ fn flush_cjk(cjk: &mut Vec<char>, tokens: &mut Vec<String>) {
     cjk.clear();
 }
 
-fn is_cjk(ch: char) -> bool {
+pub(super) fn is_cjk(ch: char) -> bool {
     matches!(ch as u32,
         0x4E00..=0x9FFF   // CJK Unified Ideographs
         | 0x3400..=0x4DBF // Ext A

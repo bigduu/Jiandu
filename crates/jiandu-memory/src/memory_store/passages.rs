@@ -8,7 +8,7 @@ use std::{collections::HashSet, io};
 
 use serde::{Deserialize, Serialize};
 
-use super::lexical_bm25::{Bm25Corpus, tokenize};
+use super::lexical_bm25::{Bm25Corpus, is_cjk, tokenize};
 
 const CHUNK: usize = 640;
 const TITLE: usize = 120;
@@ -49,6 +49,7 @@ struct Chunk {
     step: usize,
     title: String,
     body: String,
+    overlaps_previous: bool,
 }
 
 impl Chunk {
@@ -63,7 +64,10 @@ impl Chunk {
 
 /// Split on lines when possible. For long unbroken text prefer whitespace
 /// near the boundary, with a Unicode scalar fallback for CJK and long IDs.
-fn split(mut input: &str) -> impl Iterator<Item = &str> {
+/// Retain one character across hard CJK boundaries so the next chunk
+/// contains the bigram spanning that boundary. Never cross whitespace.
+fn split(mut input: &str) -> impl Iterator<Item = (&str, bool)> {
+    let mut overlap = false;
     std::iter::from_fn(move || {
         input = input.trim_start();
         if input.is_empty() {
@@ -82,8 +86,15 @@ fn split(mut input: &str) -> impl Iterator<Item = &str> {
                     .unwrap_or(end)
             });
         let (piece, rest) = input.split_at(end);
-        input = rest;
-        Some(piece.trim_end())
+        let overlaps_previous = overlap;
+        overlap = rest.chars().next().is_some_and(is_cjk)
+            && piece.chars().next_back().is_some_and(is_cjk);
+        input = if overlap {
+            &input[piece.floor_char_boundary(end - 1)..]
+        } else {
+            rest
+        };
+        Some((piece.trim_end(), overlaps_previous))
     })
 }
 
@@ -113,12 +124,13 @@ impl PassageIndex {
             ids.push(item.id.clone());
             for (step, block) in item.steps.iter().enumerate() {
                 let title: String = block.title.trim().chars().take(TITLE).collect();
-                for body in split(&block.text) {
+                for (body, overlaps_previous) in split(&block.text) {
                     chunks.push(Chunk {
                         source,
                         step,
                         title: title.clone(),
                         body: body.to_owned(),
+                        overlaps_previous,
                     });
                 }
             }
@@ -251,7 +263,10 @@ impl PassageIndex {
             remaining
         };
         if let Some(c) = prev.filter(|_| left > 1) {
-            let rendered = c.render();
+            let mut rendered = c.render();
+            if anchor.overlaps_previous {
+                rendered.pop();
+            }
             let start = rendered.chars().count().saturating_sub(left - 1);
             hit.text = format!(
                 "{}\n{}",
@@ -263,7 +278,11 @@ impl PassageIndex {
         let right = chars - hit.text.chars().count();
         if let Some(c) = next.filter(|_| right > 1) {
             hit.text.push('\n');
-            hit.text.extend(c.render().chars().take(right - 1));
+            if c.overlaps_previous {
+                hit.text.extend(c.body.chars().skip(1).take(right - 1));
+            } else {
+                hit.text.extend(c.render().chars().take(right - 1));
+            }
             hit.last_step = c.step;
         }
         hit
@@ -305,6 +324,23 @@ mod tests {
     }
 
     #[test]
+    fn hard_cjk_boundaries_preserve_bigrams_without_repeating_context() {
+        let prefix = "甲".repeat(CHUNK - 1);
+        let text = format!("{prefix}改签{}", "乙".repeat(10));
+        let index = PassageIndex::new(&[source("flight", &[&text])]).unwrap();
+        let hits = index.query("改签", 1, 100, false);
+        assert!(hits[0].text.contains("改签"));
+        for anchor in [0, 1] {
+            assert_eq!(index.window(anchor, 1000).text.replace('\n', ""), text);
+        }
+        for separator in [" ", "\n"] {
+            let separated = format!("{prefix}改{separator}签乙");
+            let index = PassageIndex::new(&[source("flight", &[&separated])]).unwrap();
+            assert!(index.query("改签", 1, 100, false).is_empty());
+        }
+    }
+
+    #[test]
     fn cjk_window_has_both_neighbors_and_bounded_unicode() {
         let index = PassageIndex::new(&[source("doc", &["前文", "航班改签", "后续通知"])]).unwrap();
         let hit = &index.query("改签", 1, 10, false)[0];
@@ -312,7 +348,7 @@ mod tests {
         assert_eq!((hit.first_step, hit.anchor_step, hit.last_step), (0, 1, 2));
         let long = format!("{} 松林{}", "茶".repeat(900), "🍀".repeat(800));
         let parts = split(&long).collect::<Vec<_>>();
-        assert!(parts.iter().all(|v| v.chars().count() <= CHUNK));
+        assert!(parts.iter().all(|(v, _)| v.chars().count() <= CHUNK));
         let index = PassageIndex::new(&[source("long", &[&long])]).unwrap();
         let hit = &index.query("松林", 1, 1000, false)[0];
         assert!(hit.text.contains("松林"));
