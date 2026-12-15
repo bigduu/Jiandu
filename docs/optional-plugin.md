@@ -9,6 +9,13 @@ model requests directly to host-v1. It includes maintenance and feedback
 operations reserved for the host. Empty `provides` prevents duplicate MCP
 registration. Installation alone does not start a service or migrate data.
 
+Starting with 0.9.0, the signed binary also supports the opt-in
+[`passages` command](https://github.com/bigduu/Jiandu/blob/v0.9.0/README.md#optional-bilingual-passage-search).
+It includes `local-semantic` support without model weights. Configure Bamboo
+and the trusted client with the same fresh `BAMBOO_MINILM_KEY` to use one
+resident encoder. Configured sessions fall back to lexical retrieval if the
+service is incompatible. The `host-v1` and MCP protocols stay unchanged.
+
 This repository supplies the producer. Candidate artifacts are not a published
 release or an active plugin-center entry. A maintainer must publish a new,
 immutable version and accept the generated bundle URL/checksum in Bodhi's
@@ -133,11 +140,12 @@ without handling a private key:
 python3 -c 'import hashlib,pathlib; print(hashlib.sha256(bytes.fromhex(pathlib.Path("plugin/signing-key.pub").read_text().strip())).hexdigest())'
 ```
 
-Local packaging and validation, after compiling the binary:
+Local packaging and validation for the release binary:
 
 ```shell
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
-python3 scripts/smoke_plugin.py --binary target/release/jiandu --version 0.5.1
+cargo build --release --locked -p jiandu-mcp --bin jiandu --features local-semantic
+python3 scripts/smoke_plugin.py --binary target/release/jiandu --version 0.9.0
 python3 scripts/package_plugin.py pack --platform macos \
   --binary /path/to/universal/jiandu --output target/plugin-artifacts
 # Repeat pack with the real Windows/Linux binaries produced by their runners.

@@ -91,8 +91,8 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          cargo build --release --locked -p jiandu-mcp --bin jiandu --target aarch64-apple-darwin
-          cargo build --release --locked -p jiandu-mcp --bin jiandu --target x86_64-apple-darwin
+          cargo build --release --locked -p jiandu-mcp --bin jiandu --features local-semantic --target aarch64-apple-darwin
+          cargo build --release --locked -p jiandu-mcp --bin jiandu --features local-semantic --target x86_64-apple-darwin
           mkdir -p target/universal
           lipo -create target/aarch64-apple-darwin/release/jiandu target/x86_64-apple-darwin/release/jiandu -output target/universal/jiandu
           lipo target/universal/jiandu -verify_arch arm64
@@ -103,7 +103,7 @@ jobs:
         if: matrix.platform != 'macos'
         env:
           BUILD_TARGET: ${{ matrix.target }}
-        run: cargo build --release --locked -p jiandu-mcp --bin jiandu --target "$BUILD_TARGET"
+        run: cargo build --release --locked -p jiandu-mcp --bin jiandu --features local-semantic --target "$BUILD_TARGET"
         shell: bash
       - name: Smoke the actual CLI in a temporary store
         env:
