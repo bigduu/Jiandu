@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 import package_plugin as producer
+import plugin_npm as npm
 import sign_plugin as signer
 
 
@@ -223,6 +224,30 @@ class PluginPackageTests(unittest.TestCase):
             self.assertEqual(len((self.output / (name + ".sig")).read_text().strip()), 128)
         self.assertFalse(any("PRIVATE KEY" in path.read_bytes().decode("utf-8", errors="ignore")
                              for path in self.output.iterdir()))
+
+    def test_npm_mirror_uses_signed_files_and_activation_only_changes_version(self):
+        self.version = npm.BOOTSTRAP
+        self.candidate()
+        signer.sign(self.output, self.version, self.fixture_key_file(), self.public_key_file)
+        stable = npm.contents(npm.package(self.output, self.version, public_key_file=self.public_key_file))
+        check = npm.contents(npm.package(self.output, self.version, True, self.public_key_file))
+        metadata = json.loads(stable.pop("package/package.json")[1])
+        self.assertEqual(metadata["name"], "@bigduu/jiandu-plugin")
+        self.assertEqual(metadata["version"], "0.8.0")
+        self.assertEqual(metadata["repository"]["url"], "git+https://github.com/bigduu/Jiandu.git")
+        self.assertNotIn("scripts", metadata)
+        self.assertEqual(json.loads(check.pop("package/package.json")[1]), dict(metadata, version="0.8.0-oidc.0"))
+        self.assertEqual(check, stable)
+        for platform, (_, _, name) in producer.TARGETS.items():
+            self.assertEqual(stable.pop(f"package/bin/{platform}/{name}"), (0o755, self.binary.read_bytes()))
+        for suffix in ("", ".sig"):
+            source = self.output / (producer.bundle_name(self.version) + suffix)
+            self.assertEqual(stable.pop("package/bundle.tar.gz" + suffix), (0o644, source.read_bytes()))
+        self.assertEqual(set(stable), {"package/README.md", "package/LICENSE", "package/plugin.json"})
+        (self.output / "plugin.json.sig").write_text("00" * 64)
+        self.rewrite_checksums()
+        with self.assertRaises(subprocess.CalledProcessError):
+            npm.package(self.output, self.version, public_key_file=self.public_key_file)
 
     def test_wrong_signing_key_fails_before_changing_candidate_bytes(self):
         key_file = self.fixture_key_file()
