@@ -183,3 +183,29 @@ sidecars against the committed anchor, and the downloaded archive/executable
 hashes before accepting the generated catalog entry. Neither this binary
 release nor its version preparation claims that `jiandu-memory` or `jiandu-mcp`
 of the same version is published to crates.io.
+
+## npm distribution for Bamboo
+
+After the producer publishes a signed release from `main`,
+`publish-plugin-npm.yml` mirrors the verified bundle, signature, manifest,
+documentation and three executables in `@bigduu/jiandu-plugin`. Candidate-only
+runs skip publication. The workflow uses the producer's exact release bytes
+without rebuilding or executing Jiandu. Bamboo still reviews the signing key
+and pins release and executable checksums separately. The CLI npm workflow
+is independent.
+
+Configure an npm trusted publisher for `bigduu/Jiandu`, workflow
+`publish-plugin-npm.yml`, with direct publishing from the GitHub environment
+`npm-plugin` restricted to `main`. Only the publishing job can request an OIDC
+token. It publishes with provenance and needs no npm secret.
+
+For a manual run, select `main` and enter the stable release version without
+`v`. The default `verify` checks the release and any existing npm archive.
+Use `publish` to recover a missing version newer than `latest`. Matching versions
+are skipped and conflicting bytes fail verification. The original 0.8.0 npm
+package used Bamboo's repository metadata and is compared file by file.
+
+The one-time manual `activate` operation accepts only 0.8.0. It packages that
+signed release with the npm version `0.8.0-oidc.0`, publishes under `oidc-check`
+and verifies the downloaded SHA-512 and unchanged `latest`. This prerelease
+is for validating trusted publishing and is outside Bamboo's release pins.

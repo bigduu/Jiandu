@@ -1,0 +1,97 @@
+name: Publish signed Jiandu plugin to npm
+
+on:
+  workflow_run:
+    workflows: [Jiandu optional plugin producer]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published stable plugin release (X.Y.Z without v)
+        type: string
+        required: true
+      operation:
+        description: Verify, publish a missing stable version, or activate OIDC using 0.8.0 only
+        type: choice
+        options: [verify, publish, activate]
+        default: verify
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'bigduu/Jiandu' &&
+      github.event.repository.default_branch == 'main' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'workflow_dispatch' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      artifact: ${{ steps.store.outputs.artifact-id }}
+      version: ${{ steps.prepare.outputs.version }}
+      integrity: ${{ steps.prepare.outputs.integrity }}
+    steps:
+      # Run only this workflow's trusted main checkout, never producer code or artifacts.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the release and prepare the npm archive
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/plugin_npm.py prepare
+      - uses: actions/upload-artifact@v4
+        id: store
+        if: steps.prepare.outputs.version != ''
+        with:
+          name: verified-jiandu-plugin-${{ github.run_attempt }}
+          path: jiandu-plugin.tgz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    needs: prepare
+    if: >-
+      needs.prepare.outputs.version != '' &&
+      (github.event_name == 'workflow_run' || inputs.operation == 'publish' || inputs.operation == 'activate')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm-plugin
+    concurrency:
+      group: jiandu-plugin-npm-publisher
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/verified
+      - name: Recheck SHA-512 and registry state, then publish with OIDC
+        env:
+          PLUGIN_VERSION: ${{ needs.prepare.outputs.version }}
+          PLUGIN_INTEGRITY: ${{ needs.prepare.outputs.integrity }}
+        run: python3 -B scripts/plugin_npm.py publish "$RUNNER_TEMP/verified/jiandu-plugin.tgz"
