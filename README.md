@@ -8,7 +8,7 @@ decision recorded in one tool can be recalled in the next. No vector database
 and no embedding API: recall is deterministic BM25 search with CJK support over
 local files.
 
-[Releases](https://github.com/bigduu/Jiandu/releases/latest) · Part of [Bodhi](https://github.com/bigduu/Zenith) · [Bodhi desktop app](https://github.com/bigduu/Bodhi-AI/releases/latest) · [MIT](LICENSE)
+[Memory benchmarks](#memory-benchmarks) · [Releases](https://github.com/bigduu/Jiandu/releases/latest) · Part of [Bodhi](https://github.com/bigduu/Zenith) · [Bodhi desktop app](https://github.com/bigduu/Bodhi-AI/releases/latest) · [MIT](LICENSE)
 
 - **Four scopes.** Session holds workstream continuity, Section holds shared
   facts within one project section, Project holds project-wide decisions, and
@@ -28,6 +28,36 @@ Real Linux Chromium capture of the read-only console (ships in **v0.3.0**). The
 clearly labelled demo memory was written through actual stdio MCP before
 recording. The browser searches and opens it; it does not write memory or run a
 model. No personal memory store was used.
+
+## Memory benchmarks
+
+Can an agent find a decision buried near the end of a long conversation? On LongMemEval-S, Jiandu v0.7.0 retrieved every supporting session in the first three results for **345 of 470 questions**, up from 243 in v0.6.0. Retrieval runs locally without a model, vector database or translation dictionary.
+
+| Evidence retrieval | v0.6.0 | v0.7.0 |
+| --- | ---: | ---: |
+| LongMemEval-S · All labeled sessions in top 3 | 51.7% (243/470) | **73.4% (345/470)** |
+| LongMemEval-S · Any labeled session in top 3 | 77.2% (363/470) | **92.8% (436/470)** |
+| LoCoMo · All labeled turns in top 3 | 39.5% (606/1,533) | 39.5% (606/1,533) |
+
+Jiandu now indexes terms throughout long entries while keeping each entry in one result slot. Run `rebuild` once per authorized scope to refresh an existing index. These scores measure whether Jiandu found the source. The agent still needs to read it and answer correctly.
+
+<details>
+<summary>Method, cross-language limits and reproduction</summary>
+
+We built a lexical index with one entry per session or turn, sent each original question through MCP `memory` with `action=query`, and used the labeled source IDs only for scoring. We excluded 30 abstention cases from 500 [LongMemEval-S](https://github.com/xiaowu0162/LongMemEval) questions and 446 adversarial cases plus 7 missing or invalid labels from 1,986 [LoCoMo](https://github.com/snap-research/locomo) questions. This local evaluation stops before answer generation.
+
+On a separate synthetic English/Chinese development set, mean Recall@5 was 37.7% across 816 positive queries without aliases. Same-language recall reached 97.9%, but cross-language queries without a shared service name missed all 48 cases. Jiandu does not translate automatically. Hosts can [supply translations per query](#caller-provided-search-terms). No benchmark-specific dictionary was used.
+
+Place [longmemeval_s_cleaned.json](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/blob/main/longmemeval_s_cleaned.json) and [locomo10.json](https://github.com/snap-research/locomo/blob/3eb6f2c585f5e1699204e3c3bdf7adc5c28cb376/data/locomo10.json) in `data/`. Run from the v0.7.0 repository root with Python 3.11+ and fresh output paths. The [evaluation script](scripts/public_recall.py) verifies the dataset hashes.
+
+```sh
+cargo build --release --locked -p jiandu-mcp
+cargo build --release --locked -p jiandu-memory --example seed_recall
+python3 scripts/public_recall.py --data data --output recall-results
+python3 scripts/multilingual_recall.py --binary target/release/jiandu --output bilingual.json
+```
+
+</details>
 
 ## Install
 
@@ -128,6 +158,7 @@ index; the agent should run `rebuild` for that scope and query again.
 
 | Path | Available workflow |
 | --- | --- |
+| `0.7.0` | Search terms throughout long entries, supply aliases per query and match complete lesson triggers. |
 | `0.6.0` | Propose and recall lessons, verify outcomes and retire stale guidance without embeddings. |
 | `0.5.2` | Faster repeated lexical recall and faster first queries filtered by time granularity. The benchmark checks the same results and ranking against a baseline. |
 | `0.5.1` | Reject new project topics in Global on write, split, and consolidation. |
@@ -148,6 +179,22 @@ memory and every MCP client must use that same Jiandu-owned root after cutover;
 - `jiandu-mcp` exposes the store over stdio as one MCP tool named `memory`.
   Its `action` argument selects one of 23 memory operations.
   The same binary also serves the local read-only browser console.
+
+## Caller-provided search terms
+
+A host can add translations or aliases to one MCP `memory` call. Project access
+still requires the host's authorized project context.
+
+```json
+{"action":"query","scope":"project","query":"极光","aliases":["aurora","polar lights"]}
+```
+
+Jiandu searches the original and additional terms together in one lexical
+ranking. A hit can match either. Jiandu does not translate queries or save the
+aliases to memory. Omit `aliases` or send `[]` for the original behavior.
+Supply up to eight nonblank strings with a nonblank query. The combined text,
+including one space per alias, is limited to 512 Unicode characters.
+Repeat the same terms when paging through results.
 
 ## Learning from experience
 
@@ -181,11 +228,17 @@ jiandu learning maintain --data-dir "$ROOT" --scope project --project-id app
 
 - Explicit `confirmed` promotes a proposal. Facts, decisions, procedures and lessons also qualify when successful checks exceed failures by at least two. Preferences and constraints always require confirmation.
 - `failed` suspends guidance. `corrected` withdraws it. Reconfirm withdrawn or archived lessons explicitly. Submit replacement content separately.
-- `lessons` ranks triggers with BM25, checks the current topic, status and retention, and returns up to three results. Reads never reinforce a claim. Use `query` to inspect historical records.
+- `lessons` ranks triggers with BM25, checks the current topic, status and retention, and returns up to three results. Reads never reinforce a claim. Use `query` to inspect historical records. A trigger must match in full before it can occupy a candidate slot. Provide separate alternatives for different phrasings.
 - Initial half-lives are 14 days for facts, 90 for decisions and 180 for procedures and lessons. Further verification can extend them to 720 days. Failure shortens them. Preferences and constraints do not decay with age.
 - Activation stops at two half-lives. Run `maintain` to clear expired proposals, mark stale lessons and archive after four half-lives. Supply both Project and Section IDs for Section maintenance.
 - Use `learning forget` with the exact scope and ID only for intentional erasure. It removes that proposal or topic, revisions and derived index entries, and drops the scope's Dream snapshot. This leaves original conversations, other topics and external backups untouched.
 - Existing `write` remains available for confirmed durable facts. Ordinary topics never qualify for proactive lesson recall.
+
+Long topics keep one result slot per topic. The derived index includes terms
+from the full body even when the short summary and frontmatter hints omit them.
+Run `rebuild` for each existing scope to gain coverage immediately. Older
+indexes remain readable. The derived index uses compact JSON with space-separated
+supplemental terms. Disk usage varies with vocabulary size. Use `get` to read the original body.
 
 ## Memory scopes
 

@@ -160,6 +160,62 @@ fn write(scope: &str, title: &str, needle: &str) -> Value {
 }
 
 #[test]
+fn caller_aliases_are_scoped_to_one_query() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut client = StdioClient::start(directory.path(), &[]);
+    let project = Some(json!({"project_id":"alpha"}));
+    let other = Some(json!({"project_id":"beta"}));
+    let saved = success(client.call(
+        write("project", "Observatory", "moonstone"),
+        project.clone(),
+    ));
+    let plain = json!({"action":"query","scope":"project","query":"月光石"});
+    let mut search = plain.clone();
+    search["aliases"] = json!(["moonstone"]);
+    let empty = |response| assert_eq!(success(response)["data"]["matched_count"], 0);
+    empty(client.call(plain.clone(), project.clone()));
+    let hit = success(client.call(search.clone(), project.clone()));
+    assert_eq!(hit["data"]["items"][0]["id"], saved["memory"]["id"]);
+    success(client.call(json!({"action":"rebuild","scope":"project"}), other.clone()));
+    empty(client.call(search.clone(), other));
+    search["aliases"] = json!(["quartz"]);
+    empty(client.call(search.clone(), project.clone()));
+    search["aliases"] = json!([]);
+    empty(client.call(search.clone(), project.clone()));
+    search["aliases"] = json!(["月光石"]);
+    search["query"] = json!("moonstone");
+    let original = success(client.call(search, project.clone()));
+    assert_eq!(original["data"]["items"][0]["id"], saved["memory"]["id"]);
+    empty(client.call(plain.clone(), project.clone()));
+    drop(client);
+    let mut restarted = StdioClient::start(directory.path(), &[]);
+    empty(restarted.call(plain, project));
+}
+
+#[test]
+fn aliases_require_a_search_and_share_its_character_budget() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut client = StdioClient::start(directory.path(), &[]);
+    let mut request = json!({"action":"query","scope":"global","aliases":["x"]});
+    error(client.call(request.clone(), None), "nonblank query");
+    request["query"] = json!("  ");
+    error(client.call(request.clone(), None), "nonblank query");
+    request["query"] = json!("星");
+    request["aliases"] = json!([" "]);
+    error(
+        client.call(request.clone(), None),
+        "aliases must be nonblank",
+    );
+    request["aliases"] = json!(vec!["x"; 9]);
+    error(client.call(request.clone(), None), "at most 8");
+    success(client.call(json!({"action":"rebuild","scope":"global"}), None));
+    request["aliases"] = json!(["月".repeat(510)]);
+    success(client.call(request.clone(), None));
+    request["aliases"] = json!(["月".repeat(511)]);
+    error(client.call(request, None), "exceeds 512");
+}
+
+#[test]
 fn warmed_lexical_query_observes_another_process_replacing_the_index() {
     let directory = tempfile::tempdir().unwrap();
     let mut writer = StdioClient::start(directory.path(), &[]);

@@ -55,11 +55,7 @@ const MIN_LATIN_LEN: usize = 2;
 /// way so their tokens align.
 pub(super) fn tokenize(text: &str) -> Vec<String> {
     if text.is_ascii() {
-        return text
-            .split(|ch: char| !ch.is_ascii_alphanumeric())
-            .filter(|word| word.len() >= MIN_LATIN_LEN)
-            .map(str::to_ascii_lowercase)
-            .collect();
+        return ascii_terms(text).map(str::to_ascii_lowercase).collect();
     }
 
     let mut tokens = Vec::new();
@@ -117,6 +113,15 @@ fn is_cjk(ch: char) -> bool {
         | 0x3040..=0x30FF // Hiragana + Katakana
         | 0xAC00..=0xD7AF // Hangul syllables
     )
+}
+
+/// Alternatives are explicit. Terms from different alternatives must never
+/// be combined to satisfy one trigger.
+pub(super) fn matches_trigger(triggers: &[String], terms: &HashSet<String>) -> bool {
+    triggers.iter().any(|trigger| {
+        let words = tokenize(trigger);
+        !words.is_empty() && words.iter().all(|word| terms.contains(word))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -310,6 +315,17 @@ impl Bm25Corpus {
         offset: usize,
         limit: usize,
     ) -> ScoredPage {
+        self.rank_matching(tokens, included_groups, offset, limit, |_| true)
+    }
+
+    pub(super) fn rank_matching(
+        &self,
+        tokens: &[String],
+        included_groups: &[bool],
+        offset: usize,
+        limit: usize,
+        eligible: impl Fn(usize) -> bool,
+    ) -> ScoredPage {
         if tokens.is_empty() {
             return ScoredPage::default();
         }
@@ -400,6 +416,9 @@ impl Bm25Corpus {
             }
         };
 
+        // Partial trigger matches must not consume the bounded candidate
+        // budget before a less common, fully applicable rule is considered.
+        hits.retain(|hit| eligible(hit.document));
         let matched_count = hits.len();
         if offset >= matched_count || limit == 0 {
             return ScoredPage {
@@ -432,7 +451,24 @@ impl Bm25Corpus {
     }
 }
 
+fn ascii_terms(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|word| word.len() >= MIN_LATIN_LEN)
+}
+
 fn add_field(tf: &mut HashMap<String, f64>, text: &str, weight: f64) {
+    // Most index hints are already lowercase ASCII. Avoid a temporary Vec
+    // per hint and avoid cloning repeated terms from the same document.
+    if text.is_ascii() {
+        for word in ascii_terms(text) {
+            if let Some(value) = tf.get_mut(word) {
+                *value += weight;
+            } else {
+                *tf.entry(word.to_ascii_lowercase()).or_insert(0.0) += weight;
+            }
+        }
+        return;
+    }
     for tok in tokenize(text) {
         *tf.entry(tok).or_insert(0.0) += weight;
     }

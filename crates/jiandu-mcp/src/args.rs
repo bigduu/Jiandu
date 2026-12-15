@@ -91,6 +91,12 @@ pub enum MemoryArgs {
             description = "Short discriminative keywords, aliases, identifiers, or entities. Non-empty values use index-backed BM25/CJK recall; omitted/blank values preserve management listing semantics."
         )]
         query: Option<String>,
+        /// Optional translations or alternate terms supplied by the caller for this
+        /// search only. Requires a nonblank query. Terms are searched together
+        /// with the original query (512 characters total including separators).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 8))]
+        aliases: Vec<String>,
         #[serde(default)]
         filters: Option<QueryFilters>,
         #[serde(default)]

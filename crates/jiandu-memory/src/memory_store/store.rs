@@ -424,6 +424,7 @@ struct ScopeWriteGuard {
 pub struct MemoryStore {
     resolver: MemoryPathResolver,
     lexical_cache: Arc<LexicalIndexCache>,
+    access_compaction: Arc<access_log::CompactionSchedule>,
 }
 
 impl fmt::Debug for MemoryStore {
@@ -440,6 +441,7 @@ impl MemoryStore {
         Self {
             resolver: MemoryPathResolver::from_data_dir(data_dir),
             lexical_cache: Arc::default(),
+            access_compaction: Arc::default(),
         }
     }
 
@@ -455,6 +457,7 @@ impl MemoryStore {
         Self {
             resolver: self.resolver.for_project(project_id),
             lexical_cache: Arc::clone(&self.lexical_cache),
+            access_compaction: Arc::clone(&self.access_compaction),
         }
     }
 
@@ -464,6 +467,7 @@ impl MemoryStore {
         Self {
             resolver: self.resolver.for_section(project_id, section_id),
             lexical_cache: Arc::clone(&self.lexical_cache),
+            access_compaction: Arc::clone(&self.access_compaction),
         }
     }
 
@@ -3700,7 +3704,10 @@ impl MemoryStore {
                     r#type: doc.frontmatter.r#type,
                     status: doc.frontmatter.status,
                     tags: doc.frontmatter.tags.clone(),
-                    keywords: doc.frontmatter.retrieval.keywords.clone(),
+                    keywords: super::lexical_index_keywords(
+                        &doc.frontmatter.retrieval.keywords,
+                        &doc.body,
+                    ),
                     entities: doc.frontmatter.retrieval.entities.clone(),
                     updated_at: doc.frontmatter.updated_at.clone(),
                     created_at: doc.frontmatter.created_at.clone(),
@@ -3709,9 +3716,12 @@ impl MemoryStore {
                 })
                 .collect(),
         };
+        // This machine-only index has one array entry per hint. Keep
+        // canonical Markdown and the reviewable JSON artifacts unchanged.
         artifacts.push((
             indexes_dir.join(LEXICAL_INDEX_FILE),
-            json_pretty_bytes(&lexical)?,
+            serde_json::to_vec(&lexical)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
         ));
 
         // A compact projection of verified triggers shares the lexical cache.
@@ -4089,7 +4099,7 @@ impl MemoryStore {
         .await
         .map_err(io::Error::other)??;
 
-        if size > ACCESS_LOG_COMPACT_TRIGGER_BYTES {
+        if self.access_compaction.due(path, size) {
             self.compact_access_log_at(path).await?;
         }
         Ok(())
@@ -4098,10 +4108,7 @@ impl MemoryStore {
     /// Rewrite the access log at `path` keeping only the entries
     /// [`access_log::compact_entries`] retains — bounded size, safe under
     /// concurrent recalls because the caller already holds `path`'s lock.
-    /// Not a hot-path operation: only runs when a scope's log crosses
-    /// [`ACCESS_LOG_COMPACT_TRIGGER_BYTES`], which — given the bound
-    /// `compact_entries` itself enforces — happens on the order of once per
-    /// several thousand recalls to that scope, not once per recall.
+    /// Record the retained byte count only after the atomic rewrite succeeds.
     async fn compact_access_log_at(&self, path: &Path) -> io::Result<()> {
         let raw = match fs::read_to_string(path).await {
             Ok(raw) => raw,
@@ -4121,7 +4128,9 @@ impl MemoryStore {
             out.push_str(&line);
             out.push('\n');
         }
-        crate::atomic_fs::atomic_write(path, out.as_bytes()).await
+        crate::atomic_fs::atomic_write(path, out.as_bytes()).await?;
+        self.access_compaction.completed(path, out.len() as u64);
+        Ok(())
     }
 
     /// Lazily aggregate a scope's `access_log.jsonl` into per-id [`AccessStats`]
@@ -4166,10 +4175,15 @@ impl MemoryStore {
             Err(error) => return Err(error),
         };
         let entries = access_log::parse_access_log(&raw);
-        Ok(access_log::aggregate_access_stats(
-            &entries,
-            chrono::Utc::now(),
-        ))
+        let now = chrono::Utc::now();
+        // The gardener must see the same age and count limits even while a
+        // physical rewrite is deferred until the next byte interval.
+        let entries = if raw.len() as u64 > ACCESS_LOG_COMPACT_TRIGGER_BYTES {
+            access_log::compact_entries(entries, now)
+        } else {
+            entries
+        };
+        Ok(access_log::aggregate_access_stats(&entries, now))
     }
 
     async fn write_json_file<T: serde::Serialize>(
@@ -6874,6 +6888,86 @@ source_generation: 913daf1e78e3cc77e6088476ee17ed90578cad185bb8394cd78dcf4e2e11d
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn full_topic_search_survives_restart_rebuild_and_status_changes() {
+        let dir = tempdir().unwrap();
+        let scope = MemoryScope::Global;
+        let prefix = (0..200)
+            .map(|i| format!("a{i:04}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let body = format!("{prefix} zebracode 证据回溯 zebracode");
+        let store = MemoryStore::new(dir.path());
+        let doc = store
+            .write_memory(
+                scope,
+                None,
+                DurableMemoryType::Reference,
+                "Check",
+                &body,
+                &[],
+                None,
+                "test",
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            doc.frontmatter.retrieval.keywords.len(),
+            super::super::MAX_MEMORY_KEYWORDS
+        );
+        let id = doc.frontmatter.id;
+        drop(store);
+        let store = MemoryStore::new(dir.path());
+        let active = HashSet::from([DurableMemoryStatus::Active]);
+        for query in ["zebracode", "证据回溯"] {
+            let hits = store
+                .query_scope(
+                    scope,
+                    None,
+                    Some(query),
+                    None,
+                    Some(&active),
+                    None,
+                    &MemoryQueryOptions::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(hits.matched_count, 1);
+            assert_eq!(hits.items[0].id, id);
+            assert!(!hits.items[0].summary.contains("zebracode"));
+            assert_eq!(
+                store
+                    .get_memory(&id, None)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .body
+                    .trim(),
+                body
+            );
+            store.rebuild_scope(scope, None).await.unwrap();
+        }
+        store
+            .archive_memory(&id, None, DurableMemoryStatus::Archived, None)
+            .await
+            .unwrap();
+        let page = store
+            .query_scope(
+                scope,
+                None,
+                Some("zebracode"),
+                None,
+                Some(&active),
+                None,
+                &MemoryQueryOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.matched_count, 0);
     }
 
     #[tokio::test]

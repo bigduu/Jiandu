@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     fs::{File, Metadata},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -9,7 +9,7 @@ use std::{
 use super::{
     DurableMemoryStatus, DurableMemoryType, LexicalIndex, MAX_MEMORY_QUERY_CHARS, MAX_QUERY_LIMIT,
     TemporalGranularity,
-    lexical_bm25::{Bm25Corpus, ScoredPage, tokenize},
+    lexical_bm25::{Bm25Corpus, ScoredPage, matches_trigger, tokenize},
 };
 
 const MAX_CACHED_PAGES: usize = 32;
@@ -17,6 +17,7 @@ const MAX_CACHED_PAGES: usize = 32;
 #[derive(Debug)]
 struct CachedPage {
     query: Box<str>,
+    require_trigger: bool,
     groups: Vec<bool>,
     offset: usize,
     limit: usize,
@@ -46,12 +47,39 @@ impl PreparedLexicalIndex {
         limit: usize,
         includes: impl Fn(DurableMemoryType, DurableMemoryStatus, Option<TemporalGranularity>) -> bool,
     ) -> io::Result<Arc<ScoredPage>> {
+        self.rank_inner(query, offset, limit, includes, None).await
+    }
+
+    pub(super) async fn rank_triggers(
+        self: &Arc<Self>,
+        query: &str,
+        terms: &HashSet<String>,
+    ) -> io::Result<Arc<ScoredPage>> {
+        self.rank_inner(
+            query,
+            0,
+            MAX_QUERY_LIMIT,
+            |_, status, _| status == DurableMemoryStatus::Active,
+            Some(terms),
+        )
+        .await
+    }
+
+    async fn rank_inner(
+        self: &Arc<Self>,
+        query: &str,
+        offset: usize,
+        limit: usize,
+        includes: impl Fn(DurableMemoryType, DurableMemoryStatus, Option<TemporalGranularity>) -> bool,
+        trigger_terms: Option<&HashSet<String>>,
+    ) -> io::Result<Arc<ScoredPage>> {
         let groups = self.corpus.select_groups(includes);
         let cacheable = query.len() <= 4 * MAX_MEMORY_QUERY_CHARS && limit <= MAX_QUERY_LIMIT;
         if cacheable {
             let mut pages = self.pages.lock().expect("lexical page cache lock");
             if let Some(position) = pages.iter().position(|cached| {
                 cached.query.as_ref() == query
+                    && cached.require_trigger == trigger_terms.is_some()
                     && cached.groups == groups
                     && cached.offset == offset
                     && cached.limit == limit
@@ -80,7 +108,14 @@ impl PreparedLexicalIndex {
             .await
             .map_err(io::Error::other)?
         };
-        let page = Arc::new(self.corpus.rank_page(&tokens, &groups, offset, limit));
+        let page = Arc::new(match trigger_terms {
+            Some(terms) => self
+                .corpus
+                .rank_matching(&tokens, &groups, offset, limit, |i| {
+                    matches_trigger(&self.index.items[i].keywords, terms)
+                }),
+            None => self.corpus.rank_page(&tokens, &groups, offset, limit),
+        });
         if cacheable {
             let mut pages = self.pages.lock().expect("lexical page cache lock");
             if pages.len() == MAX_CACHED_PAGES {
@@ -88,6 +123,7 @@ impl PreparedLexicalIndex {
             }
             pages.push_back(CachedPage {
                 query: query.into(),
+                require_trigger: trigger_terms.is_some(),
                 groups,
                 offset,
                 limit,

@@ -460,11 +460,7 @@ impl MemoryStore {
         let Some(index) = self.prepared_terms(scope, key, TRIGGER_FILE).await? else {
             return Ok(vec![]);
         };
-        let page = index
-            .rank_page(query, 0, MAX_QUERY_LIMIT, |_, status, _| {
-                status == DurableMemoryStatus::Active
-            })
-            .await?;
+        let page = index.rank_triggers(query, &terms).await?;
         let now = Utc::now();
         let mut lessons = vec![];
         for hit in &page.hits {
@@ -482,10 +478,7 @@ impl MemoryStore {
             let strength = evidence.strength(now);
             if !evidence.promotable()
                 || strength <= MIN_STRENGTH
-                || !evidence.triggers.iter().any(|t| {
-                    let words = lexical_bm25::tokenize(t);
-                    !words.is_empty() && words.iter().all(|w| terms.contains(w))
-                })
+                || !lexical_bm25::matches_trigger(&evidence.triggers, &terms)
             {
                 continue;
             }
@@ -611,6 +604,53 @@ mod tests {
             content: "Check the downloaded package".into(),
             triggers: vec!["发布".into(), "npm release".into()],
         }
+    }
+
+    #[tokio::test]
+    async fn partial_matches_cannot_crowd_out_complete_bilingual_alternatives() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MemoryStore::new(dir.path());
+        let mut target = exp(LearningKind::Procedure);
+        target.triggers = vec!["run tests".into(), "执行回归".into()];
+        let claim = store.reflect(Global, "seed", target).await.unwrap();
+        store
+            .record_feedback(Global, &claim.id, "review", Confirmed)
+            .await
+            .unwrap();
+        for i in 0..=MAX_QUERY_LIMIT {
+            let mut distractor = exp(LearningKind::Procedure);
+            distractor.title = format!("unrelated {i}");
+            distractor.triggers = vec![format!("run tests nightly release pipeline job{i}")];
+            let candidate = store.reflect(Global, "seed", distractor).await.unwrap();
+            store
+                .record_feedback(Global, &candidate.id, "review", Confirmed)
+                .await
+                .unwrap();
+        }
+        let query = "run tests nightly release pipeline";
+        for text in [query, "请执行回归", query] {
+            let hits = store.recall_lessons(Global, text).await.unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].id, claim.id);
+        }
+        assert!(
+            store
+                .recall_lessons(Global, "run 回归")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        store
+            .record_feedback(Global, &claim.id, "withdraw", Corrected)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .recall_lessons(Global, query)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

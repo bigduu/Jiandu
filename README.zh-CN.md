@@ -6,7 +6,7 @@
 可以读写同一份本地记忆，在一个工具里记下的决定，换到另一个工具也能查到。不需要向量数据库，
 也不调用 embedding API：直接对本地文件做确定性的 BM25 检索，支持中文分词。
 
-[下载](https://github.com/bigduu/Jiandu/releases/latest) · [Bodhi](https://github.com/bigduu/Zenith) 组件之一 · [Bodhi 桌面版](https://github.com/bigduu/Bodhi-AI/releases/latest) · [MIT 开源](LICENSE)
+[记忆检索评测](#记忆检索评测) · [下载](https://github.com/bigduu/Jiandu/releases/latest) · [Bodhi](https://github.com/bigduu/Zenith) 组件之一 · [Bodhi 桌面版](https://github.com/bigduu/Bodhi-AI/releases/latest) · [MIT 开源](LICENSE)
 
 - **四个记忆范围。** 会话保留工作进度，分区保存项目内同一分区共享的事实，项目保存项目级决定，
   全局保存跨项目适用的知识。
@@ -22,6 +22,36 @@
 这是在 Linux Chromium 中真实录制的只读控制台（**v0.3.0** 已包含）。录制前通过真实的
 stdio MCP 写入了一条明确标注的演示记忆。浏览器只是搜索并打开它，不写入记忆，也不运行模型。
 没有使用任何个人记忆数据。
+
+## 记忆检索评测
+
+如果一项决定写在长对话的末尾，下一次提问还能找到它吗？在 LongMemEval-S 上，简牍 v0.7.0 用前三条结果找齐了 **345/470 道题**所需的全部会话，比 v0.6.0 多 102 道。检索只在本地运行，无需模型、向量库或翻译词典。
+
+| 证据检索指标 | v0.6.0 | v0.7.0 |
+| --- | ---: | ---: |
+| LongMemEval-S · 前三条找齐所有标注会话 | 51.7%（243/470） | **73.4%（345/470）** |
+| LongMemEval-S · 前三条至少命中一个标注会话 | 77.2%（363/470） | **92.8%（436/470）** |
+| LoCoMo · 前三条找齐所有标注发言 | 39.5%（606/1,533） | 39.5%（606/1,533） |
+
+长记录的正文词项现在可以参与检索，每条记录仍只占一个结果位置。升级后，对已获授权的范围调用一次 `rebuild` 即可更新旧索引。命中来源只说明找到了证据所在的记录，回答是否正确还取决于读取和推理。
+
+<details>
+<summary>评测方法、跨语言限制与复现命令</summary>
+
+每次会话或发言各建一条索引记录，使用原始问题调用 MCP `memory` 的 `query` 操作，按标注来源 ID 评分。脚本预建词法索引，只在评分时使用答案标签。[LongMemEval-S](https://github.com/xiaowu0162/LongMemEval) 共 500 题，排除 30 道拒答题。[LoCoMo](https://github.com/snap-research/locomo) 共 1,986 题，排除 446 道对抗题和 7 道缺失或无效标注题。这里报告的是本地检索实验，未执行完整问答流程。
+
+另一组中英文合成开发集在不传别名时，816 道正例的平均 Recall@5 为 37.7%，其中同语言为 97.9%，去掉共同服务名的跨语言题为 0/48。简牍不会自动翻译，宿主可[为本次查询提供译词](#由调用方提供检索词)。未使用针对题目编写的词典。
+
+将 [longmemeval_s_cleaned.json](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/blob/main/longmemeval_s_cleaned.json) 和 [locomo10.json](https://github.com/snap-research/locomo/blob/3eb6f2c585f5e1699204e3c3bdf7adc5c28cb376/data/locomo10.json) 放在 `data/`。在 v0.7.0 仓库根目录运行以下命令，使用 Python 3.11 或更新版本和新的输出路径。[评测脚本](scripts/public_recall.py) 会校验数据文件的 SHA-256。
+
+```sh
+cargo build --release --locked -p jiandu-mcp
+cargo build --release --locked -p jiandu-memory --example seed_recall
+python3 scripts/public_recall.py --data data --output recall-results
+python3 scripts/multilingual_recall.py --binary target/release/jiandu --output bilingual.json
+```
+
+</details>
 
 ## 安装
 
@@ -112,6 +142,7 @@ agent 里问*“我们什么时候发版？”*。全新的数据目录第一次
 
 | 途径 | 可用的功能 |
 | --- | --- |
+| `0.7.0` | 长记忆全文词项检索、单次查询别名和更精确的经验触发。 |
 | `0.6.0` | 支持反思、经验召回、结果验证和过期衰减，无需向量模型。 |
 | `0.5.2` | 加快重复词法检索和按时间粒度筛选的首查。基准可对照旧版核对检索结果与排序。 |
 | `0.5.1` | 在写入、拆分和合并时拒绝在 Global 创建项目主题。 |
@@ -245,6 +276,18 @@ Rust 宿主可以构造 `MemoryExecutionContext::default()`，并使用
 [逐次调用上下文源码](crates/jiandu-mcp/src/context.rs)与[测试](crates/jiandu-mcp/tests/call_context.rs)。共享项目记忆的 agent 使用同一个数据目录和
 同一个项目身份。先查询再写入，持久条目保持简洁，永远不要直接编辑简牍的数据文件。
 
+## 由调用方提供检索词
+
+宿主可以为单次 MCP `memory` 查询提供译词或别名。查询项目记忆仍需宿主授权的项目上下文。
+
+```json
+{"action":"query","scope":"project","query":"极光","aliases":["aurora","polar lights"]}
+```
+
+简牍将原文和附加词放在一起检索并排序，匹配其中任一词即可参与召回。简牍不会自动翻译，也不会把别名写入记忆。
+省略 `aliases` 或传入 `[]` 时，原有查询和列表行为保持不变。提供别名时，原始查询和每个别名都须包含非空白字符。
+最多可传 8 个别名，合计上限为 512 个 Unicode 字符，包含每个别名前的一个分隔空格。翻页时应传入相同的查询和别名。
+
 ## 从短期经历中学习
 
 0.6.0 增加了 `reflect` 和 `lessons`。启用学习前，请先升级共享同一数据目录的所有写入端。
@@ -274,11 +317,15 @@ jiandu learning maintain --data-dir "$ROOT" --scope project --project-id app
 
 - `confirmed` 表示明确确认。事实、决策、流程和教训也可在成功验证数比失败数至少多两次后转为长期记忆。偏好和约束必须明确确认。
 - `failed` 暂停主动提示，`corrected` 撤销旧经验。被纠正或归档的经验须重新明确确认才能启用。更正内容时另提新经验。
-- `lessons` 用 BM25 匹配触发词，再检查原文、状态和保留强度，最多返回三条。查询不会强化记忆。`query` 仍可检索历史状态。
+- `lessons` 用 BM25 匹配触发词，再检查原文、状态和保留强度，最多返回三条。每组触发词须全部匹配后才占用候选名额。不同问法可分别提供一组触发词。查询不会强化记忆。`query` 仍可检索历史状态。
 - 事实、决策、流程和教训的初始半衰期分别为 14、90、180、180 天。再次验证可以延长到 720 天，失败会缩短半衰期。偏好和约束不随时间衰减。
 - 两个半衰期后不再主动提示。运行 `maintain` 会清理过期候选、标记过时经验并在四个半衰期后归档。分区操作需同时指定项目和分区 ID。
 - 仅在明确需要永久删除时使用 `learning forget` 和目标范围、ID。它清除该条候选或长期经验、修订和索引中的对应内容，并移除该范围的 Dream 快照。原始对话、其他条目中的副本及外部备份不在清除范围。
 - 原有 `write` 继续用于明确要求保存的事实。普通条目不会自动获得已验证经验的资格。
+
+长记忆的派生索引会补入摘要及元数据未覆盖的正文词项，同一条记忆只占一个结果位置。
+旧索引仍可读取。要立即获得完整覆盖，可对已有范围分别执行 `rebuild`。
+派生索引用紧凑 JSON 存储，补充词项以空格分隔。磁盘占用随词汇量变化，仍用 `get` 读取原文。
 
 ## 本地控制台
 

@@ -20,6 +20,9 @@
 //! writing, locking, and compacting the actual file.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -30,13 +33,44 @@ use super::parse_rfc3339;
 /// the scope's `logs/` dir (see `MemoryPathResolver::logs_dir`).
 pub(crate) const ACCESS_LOG_FILE: &str = "access_log.jsonl";
 
-/// Append-triggered compaction threshold: once the log exceeds this many bytes,
-/// the next append rewrites it via [`compact_entries`] instead of just appending.
-/// ~40-60 bytes/line (short id + rfc3339 ts) → 256 KiB is on the order of a few
-/// thousand entries per scope, generous for a hot scope while keeping the rewrite
-/// (a full read + filter + atomic write) cheap and infrequent — amortized O(1)
-/// per append, same idea as a growable vector's doubling.
+/// Check for compaction above 256 KiB. Large retained logs get another
+/// interval of growth before the next rewrite, or a daily refresh on append.
 pub(crate) const ACCESS_LOG_COMPACT_TRIGGER_BYTES: u64 = 256 * 1024;
+
+/// A hot scope can retain more than one interval of recent events. Track the
+/// size *after* a successful rewrite so every following hit does not trigger
+/// another rewrite. This hint is dispensable on eviction or process restart.
+#[derive(Default)]
+pub(super) struct CompactionSchedule {
+    retained: Mutex<HashMap<PathBuf, (u64, Instant)>>,
+}
+
+impl CompactionSchedule {
+    pub(super) fn due(&self, path: &Path, size: u64) -> bool {
+        if size <= ACCESS_LOG_COMPACT_TRIGGER_BYTES {
+            return false;
+        }
+        let retained = self.retained.lock().expect("access log schedule");
+        retained.get(path).is_none_or(|&(previous, when)| {
+            size < previous
+                || size.saturating_sub(previous) >= ACCESS_LOG_COMPACT_TRIGGER_BYTES
+                || when.elapsed() >= Duration::from_secs(86_400)
+        })
+    }
+
+    pub(super) fn completed(&self, path: &Path, size: u64) {
+        let mut retained = self.retained.lock().expect("access log schedule");
+        if size <= ACCESS_LOG_COMPACT_TRIGGER_BYTES {
+            retained.remove(path);
+            return;
+        }
+        // Bound per-store hints independently of how many scopes are visited.
+        if retained.len() >= 64 && !retained.contains_key(path) {
+            retained.clear();
+        }
+        retained.insert(path.to_owned(), (size, Instant::now()));
+    }
+}
 
 /// Aging window for compaction: entries older than this are dropped. Matches the
 /// horizon over which "recently accessed" is a meaningful signal for keep-value
@@ -276,4 +310,20 @@ mod tests {
                 .any(|e| e.id == format!("mem-{}", ACCESS_LOG_MAX_RETAINED_ENTRIES + 499))
         );
     }
+}
+
+#[test]
+fn hot_log_compacts_per_interval_not_per_append() {
+    let schedule = CompactionSchedule::default();
+    let path = Path::new("hot");
+    let interval = ACCESS_LOG_COMPACT_TRIGGER_BYTES;
+    assert!(!schedule.due(path, interval));
+    assert!(schedule.due(path, interval + 1));
+    schedule.completed(path, interval + 1024);
+    assert!(!schedule.due(path, interval + 1200));
+    assert!(schedule.due(Path::new("other"), interval + 1200));
+    assert!(schedule.due(path, interval + 1));
+    assert!(schedule.due(path, 2 * interval + 1024));
+    schedule.completed(path, 42);
+    assert!(schedule.due(path, interval + 1));
 }
