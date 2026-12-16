@@ -145,7 +145,7 @@ Local packaging and validation for the release binary:
 ```shell
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
 cargo build --release --locked -p jiandu-mcp --bin jiandu --features local-semantic
-python3 scripts/smoke_plugin.py --binary target/release/jiandu --version 0.9.0
+python3 scripts/smoke_plugin.py --binary target/release/jiandu --version 0.10.0
 python3 scripts/package_plugin.py pack --platform macos \
   --binary /path/to/universal/jiandu --output target/plugin-artifacts
 # Repeat pack with the real Windows/Linux binaries produced by their runners.

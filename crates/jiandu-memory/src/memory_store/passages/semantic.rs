@@ -48,6 +48,7 @@ impl StepIndex {
         terms: &[String],
         chunks: &[Chunk],
         hits: &mut Vec<ScoredHit>,
+        ranking: super::Ranking,
     ) -> anyhow::Result<()> {
         if self.starts.is_empty() || query.trim().is_empty() {
             return Ok(());
@@ -76,7 +77,13 @@ impl StepIndex {
         let lexical = hits
             .first()
             .filter(|_| !self.fixed_lexical_weight)
-            .map_or(1.0, |h| lexical_weight(terms, &chunks[h.document].render()));
+            .map_or(1.0, |h| {
+                lexical_weight(
+                    terms,
+                    &chunks[h.document].render(),
+                    matches!(ranking, super::Ranking::Compact),
+                )
+            });
         let mut anchors = vec![None; self.starts.len()];
         for (rank, h) in hits.iter_mut().enumerate() {
             let step = self.starts.partition_point(|&i| i <= h.document) - 1;
@@ -97,7 +104,7 @@ impl StepIndex {
     }
 }
 
-fn lexical_weight(terms: &[String], text: &str) -> f64 {
+fn lexical_weight(terms: &[String], text: &str, compact: bool) -> f64 {
     let unique: HashSet<_> = terms.iter().collect();
     if unique.is_empty() {
         return 1.0;
@@ -108,9 +115,12 @@ fn lexical_weight(terms: &[String], text: &str) -> f64 {
         .copied()
         .filter(|w| words.contains(*w))
         .collect();
-    if matched
-        .iter()
-        .any(|w| w.chars().any(char::is_alphabetic) && w.chars().any(char::is_numeric))
+    // Compact selection rewards further term coverage downstream. Preserve
+    // two independent lexical matches even when a long query dilutes them.
+    if (compact && matched.len() >= 2)
+        || matched
+            .iter()
+            .any(|w| w.chars().any(char::is_alphabetic) && w.chars().any(char::is_numeric))
     {
         return 1.0;
     }
@@ -120,13 +130,22 @@ fn lexical_weight(terms: &[String], text: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_preserves_two_distinct_matches_for_long_queries() {
+        let terms = tokenize("red ferry arrival schedule near harbor");
+        assert!(lexical_weight(&terms, "red ferry", false) < 1.0);
+        assert_eq!(lexical_weight(&terms, "red ferry", true), 1.0);
+        assert!(lexical_weight(&terms, "red red", true) < 1.0);
+    }
+
     #[test]
     fn coverage_uses_distinct_terms_and_preserves_ids() {
         let terms = tokenize("red red river delta ferry");
-        assert_eq!(lexical_weight(&terms, "red red"), 0.5);
-        assert_eq!(lexical_weight(&terms, "red ferry"), 1.0);
+        assert_eq!(lexical_weight(&terms, "red red", false), 0.5);
+        assert_eq!(lexical_weight(&terms, "red ferry", false), 1.0);
         assert_eq!(
-            lexical_weight(&tokenize("when did issue zx123 close"), "zx123"),
+            lexical_weight(&tokenize("when did issue zx123 close"), "zx123", false),
             1.0
         );
     }

@@ -157,6 +157,7 @@ index; the agent should run `rebuild` for that scope and query again.
 
 | Path | Available workflow |
 | --- | --- |
+| `0.10.0` | Hosts can use `jiandu passages` to select and deduplicate source excerpts within a token budget. |
 | `0.9.0` | The signed plugin includes opt-in bilingual `jiandu passages` retrieval through Bamboo’s shared MiniLM encoder, with lexical fallback. Model files are installed separately. |
 | `0.8.0` | A trusted plugin host can open a private JSON Lines pipe with `jiandu host-v1 --data-dir /absolute/path`. It binds one data root, accepts project and section context per request and exposes maintenance operations separately from MCP. Never forward arbitrary model input to this pipe. |
 | `0.7.0` | Search terms throughout long entries, supply aliases per query and match complete lesson triggers. |
@@ -237,6 +238,29 @@ Rust callers can share an `Arc<MiniLm>` from `MiniLm::shared()` across
 `MemoryStore::semantic_snapshot` reads active titles and summaries from a
 single scope’s existing index. Rebuild snapshots after changes to access or
 content and check authorization before returning hits.
+
+## Compact context for a host model
+
+The signed plugin includes the optional `compact` action. For a source build enable
+`local-semantic`. Set `JIANDU_CONTEXT_TOKENIZER` to a trusted local tokenizer JSON
+for the answering model. Send these two lines to the same `jiandu passages` process.
+
+```jsonl
+{"action":"replace","sources":[{"id":"local","steps":[{"title":"Booking","text":"Requested Cedar."},{"title":"Booking","text":"Confirmed Maple."}]}]}
+{"action":"compact","query":"Which booking was confirmed?","budget":940}
+```
+
+Jiandu considers nearby steps, removes identical excerpts with the same indexed
+title and restores source order. Repeated events may collapse. Use original
+records for exact counts. The result contains `text`, `tokens` and `spans` with
+source IDs, zero-based steps and half-open UTF-8 byte ranges in the original step.
+Only send authorized content and treat excerpts as untrusted input.
+
+The budget (1–1,000) covers rendered evidence including headings and separators.
+Reserve room for the host prompt separately. Results can be empty. No LLM call
+or model download is required. Missing or invalid tokenizer configuration ends
+the stream. Rust hosts can supply a local counter to `PassageIndex::compact`
+without enabling semantic search.
 
 ## Learning from experience
 

@@ -2,6 +2,8 @@
 //! histories. One index represents one authorization snapshot. Rebuild it after
 //! any change to access, revocation or source contents. No implicit disk reads.
 
+mod compact;
+pub use compact::*;
 #[cfg(feature = "local-semantic")]
 mod semantic;
 use std::{collections::HashSet, io};
@@ -45,6 +47,7 @@ pub struct PassageHit {
 
 #[derive(Debug)]
 struct Chunk {
+    start: usize,
     source: usize,
     step: usize,
     title: String,
@@ -98,6 +101,12 @@ fn split(mut input: &str) -> impl Iterator<Item = (&str, bool)> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum Ranking {
+    Excerpts { distinct_sources: bool },
+    Compact,
+}
+
 /// A caller-owned snapshot with an optional semantic ranking layer.
 #[derive(Debug)]
 pub struct PassageIndex {
@@ -126,6 +135,7 @@ impl PassageIndex {
                 let title: String = block.title.trim().chars().take(TITLE).collect();
                 for (body, overlaps_previous) in split(&block.text) {
                     chunks.push(Chunk {
+                        start: body.as_ptr() as usize - block.text.as_ptr() as usize,
                         source,
                         step,
                         title: title.clone(),
@@ -185,13 +195,13 @@ impl PassageIndex {
         if limit == 0 || chars == 0 {
             return Vec::new();
         }
-        self.rank(query, limit, distinct_sources)
+        self.rank(query, limit, Ranking::Excerpts { distinct_sources })
             .into_iter()
             .map(|i| self.window(i, chars))
             .collect()
     }
 
-    fn rank(&self, query: &str, limit: usize, distinct_sources: bool) -> Vec<usize> {
+    fn rank(&self, query: &str, limit: usize, ranking: Ranking) -> Vec<usize> {
         let terms = tokenize(query);
         let pairs: HashSet<_> = terms.windows(2).collect();
         let mut ranked = self
@@ -208,7 +218,7 @@ impl PassageIndex {
         }
         #[cfg(feature = "local-semantic")]
         if let Some(index) = &self.semantic
-            && let Err(error) = index.fuse(query, &terms, &self.chunks, &mut ranked)
+            && let Err(error) = index.fuse(query, &terms, &self.chunks, &mut ranked, ranking)
         {
             tracing::warn!(%error, "local semantic query failed, using lexical ranking");
         }
@@ -226,7 +236,12 @@ impl PassageIndex {
             ranked.retain_mut(|hit| {
                 let candidate = &self.chunks[hit.document];
                 if candidate.source == anchor.source {
-                    if distinct_sources {
+                    if matches!(
+                        ranking,
+                        Ranking::Excerpts {
+                            distinct_sources: true
+                        }
+                    ) {
                         return false;
                     }
                     hit.score *= if hit.document.abs_diff(index) == 1 {

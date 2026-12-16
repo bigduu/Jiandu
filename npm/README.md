@@ -2,7 +2,7 @@
 
 Node launcher for [Jiandu](https://github.com/bigduu/Jiandu) (简牍), a local
 shared-memory MCP server. On install, or on first launch if install scripts
-were skipped, it downloads the prebuilt **v0.9.0** GitHub Release binary for
+were skipped, it downloads the prebuilt **v0.10.0** GitHub Release binary for
 this machine and checks the archive against the release `SHA256SUMS`.
 
 Homebrew and `cargo install jiandu-mcp --locked` remain
@@ -18,9 +18,9 @@ npm i -g @bigduu/jiandu
 
 | Platform | Release asset |
 | --- | --- |
-| macOS (Apple Silicon and Intel) | `jiandu-v0.9.0-universal-apple-darwin.tar.gz` |
-| Windows x64 | `jiandu-v0.9.0-x86_64-pc-windows-msvc.zip` |
-| Linux x64 (gnu) | `jiandu-v0.9.0-x86_64-unknown-linux-gnu.tar.gz` |
+| macOS (Apple Silicon and Intel) | `jiandu-v0.10.0-universal-apple-darwin.tar.gz` |
+| Windows x64 | `jiandu-v0.10.0-x86_64-pc-windows-msvc.zip` |
+| Linux x64 (gnu) | `jiandu-v0.10.0-x86_64-unknown-linux-gnu.tar.gz` |
 | Windows ARM64, Linux ARM64, and other machines | not published; the launcher exits with an error |
 
 Requires Node.js 18 or newer. Confirm the install with `npx @bigduu/jiandu --help`.
