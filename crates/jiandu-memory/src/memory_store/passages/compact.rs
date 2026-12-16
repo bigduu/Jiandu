@@ -85,7 +85,7 @@ impl PassageIndex {
         let mut freq = vec![0usize; terms.len()];
         // Search only a bounded set of original chunks. Expand adjacent steps
         // for transitions even if the outcome shares no words with the question.
-        let ranked = self.rank(query, 20, false);
+        let ranked = self.rank(query, super::MAX_HITS, super::Ranking::Compact);
         let mut keys = HashSet::new();
         let mut candidates = Vec::new();
         for (rank, &i) in ranked.iter().enumerate() {
