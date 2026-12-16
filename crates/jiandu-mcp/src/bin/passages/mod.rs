@@ -14,6 +14,8 @@ enum Request {
         #[serde(default)]
         fixed_lexical_weight: bool,
     },
+    #[cfg(feature = "local-semantic")]
+    Compact { query: String, budget: usize },
     Query {
         query: String,
         limit: usize,
@@ -28,7 +30,9 @@ const MAX_LINE: u64 = 64 * 1024 * 1024;
 pub(super) fn run(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
     #[cfg(feature = "local-semantic")]
     let mut encoder = None;
-    let mut index = None;
+    #[cfg(feature = "local-semantic")]
+    let mut counter = None;
+    let mut index: Option<PassageIndex> = None;
     let mut line = String::new();
     loop {
         line.clear();
@@ -75,6 +79,21 @@ pub(super) fn run(mut input: impl BufRead, mut output: impl Write) -> io::Result
                 } else {
                     writeln!(output, "{{\"ok\":true}}")?;
                 }
+            }
+            #[cfg(feature = "local-semantic")]
+            Request::Compact { query, budget } => {
+                use jiandu_memory::memory_store::passages::ContextCounter;
+                let current = index
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("replace required before compact"))?;
+                if counter.is_none() {
+                    let path = std::env::var_os("JIANDU_CONTEXT_TOKENIZER")
+                        .ok_or_else(|| io::Error::other("missing host context tokenizer"))?;
+                    counter = Some(ContextCounter::load(std::path::Path::new(&path))?);
+                }
+                let meter = counter.as_ref().unwrap();
+                let context = current.compact(&query, budget, |text| meter.count(text))?;
+                writeln!(output, "{}", serde_json::json!(context))?;
             }
             Request::Query {
                 query,

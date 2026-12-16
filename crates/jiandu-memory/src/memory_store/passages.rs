@@ -2,6 +2,8 @@
 //! histories. One index represents one authorization snapshot. Rebuild it after
 //! any change to access, revocation or source contents. No implicit disk reads.
 
+mod compact;
+pub use compact::*;
 #[cfg(feature = "local-semantic")]
 mod semantic;
 use std::{collections::HashSet, io};
@@ -45,6 +47,7 @@ pub struct PassageHit {
 
 #[derive(Debug)]
 struct Chunk {
+    start: usize,
     source: usize,
     step: usize,
     title: String,
@@ -126,6 +129,7 @@ impl PassageIndex {
                 let title: String = block.title.trim().chars().take(TITLE).collect();
                 for (body, overlaps_previous) in split(&block.text) {
                     chunks.push(Chunk {
+                        start: body.as_ptr() as usize - block.text.as_ptr() as usize,
                         source,
                         step,
                         title: title.clone(),

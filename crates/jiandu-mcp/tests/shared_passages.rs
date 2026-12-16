@@ -95,3 +95,56 @@ async fn old_listener_gets_no_documents_and_lexical_queries_still_work() {
     assert_eq!(rows[1], json!([]));
     assert_eq!(rows[2][0]["source"], "doc");
 }
+
+#[test]
+fn compact_uses_host_tokenizer_and_fails_closed_without_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tokenizer.json");
+    std::fs::write(&path, r#"{"version":"1.0","pre_tokenizer":{"type":"Whitespace"},"model":{"type":"WordLevel","vocab":{"[UNK]":0},"unk_token":"[UNK]"}}"#).unwrap();
+    for configured in [true, false] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_jiandu"));
+        cmd.arg("passages").env_remove("JIANDU_CONTEXT_TOKENIZER");
+        if configured {
+            cmd.env("JIANDU_CONTEXT_TOKENIZER", &path);
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let requests = r#"{"action":"replace","sources":[{"id":"trip","steps":[{"text":"  train to 上海"},{"text":"train to 上海"}]}]}
+{"action":"compact","query":"train","budget":940}
+{"action":"compact","query":"train","budget":1}
+"#;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(requests.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        let rows = serde_json::Deserializer::from_slice(&output.stdout)
+            .into_iter::<Value>()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            output.status.success(),
+            configured,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if configured {
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[1]["spans"].as_array().unwrap().len(), 1);
+            assert!(rows[1]["text"].as_str().unwrap().contains("train to 上海"));
+            assert!((2..=940).contains(&rows[1]["tokens"].as_u64().unwrap()));
+            assert_eq!(rows[2], json!({"text":"","tokens":0,"spans":[]}));
+        } else {
+            assert_eq!(rows.len(), 1);
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("missing host context tokenizer")
+            );
+        }
+    }
+}
