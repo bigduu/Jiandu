@@ -1,6 +1,6 @@
 {
   "name": "@bigduu/jiandu",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Shared local memory MCP server. Node launcher that downloads the matching prebuilt GitHub Release binary.",
   "keywords": [
     "mcp",

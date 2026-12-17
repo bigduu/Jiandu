@@ -157,6 +157,7 @@ index; the agent should run `rebuild` for that scope and query again.
 
 | Path | Available workflow |
 | --- | --- |
+| `0.10.1` | Signs plugin release metadata so Bamboo can verify npm updates independently. |
 | `0.10.0` | Hosts can use `jiandu passages` to select and deduplicate source excerpts within a token budget. |
 | `0.9.0` | The signed plugin includes opt-in bilingual `jiandu passages` retrieval through Bamboo’s shared MiniLM encoder, with lexical fallback. Model files are installed separately. |
 | `0.8.0` | A trusted plugin host can open a private JSON Lines pipe with `jiandu host-v1 --data-dir /absolute/path`. It binds one data root, accepts project and section context per request and exposes maintenance operations separately from MCP. Never forward arbitrary model input to this pipe. |
