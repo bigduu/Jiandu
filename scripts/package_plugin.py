@@ -182,6 +182,8 @@ def verify_release(directory, version):
     required = {artifact_name(version, platform) for platform in TARGETS}
     required.update(["plugin.json", bundle_name(version), "catalog-entry.json"])
     signed_names = {"plugin.json.sig", bundle_name(version) + ".sig", "publisher-key.json"}
+    if (directory / "bamboo-release.json").exists() or (directory / "bamboo-release.json.sig").exists():
+        signed_names.update({"bamboo-release.json", "bamboo-release.json.sig"})
     if any((directory / name).exists() for name in signed_names):
         if not all((directory / name).is_file() for name in signed_names):
             raise ValueError("signed release requires both sidecars and publisher key")

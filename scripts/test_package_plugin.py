@@ -232,6 +232,11 @@ class PluginPackageTests(unittest.TestCase):
         stable = npm.contents(npm.package(self.output, self.version, public_key_file=self.public_key_file))
         check = npm.contents(npm.package(self.output, self.version, True, self.public_key_file))
         metadata = json.loads(stable.pop("package/package.json")[1])
+        proof = metadata["bambooRelease"]
+        self.assertEqual(proof["signature"], (self.output / "bamboo-release.json.sig").read_text().strip())
+        self.assertEqual(proof["payload"].encode(), (self.output / "bamboo-release.json").read_bytes())
+        self.assertEqual(json.loads(proof["payload"])["executable_sha256"],
+                         {os: producer.sha256(self.binary.read_bytes()) for os in producer.TARGETS})
         self.assertEqual(metadata["name"], "@bigduu/jiandu-plugin")
         self.assertEqual(metadata["version"], "0.8.0")
         self.assertEqual(metadata["repository"]["url"], "git+https://github.com/bigduu/Jiandu.git")
