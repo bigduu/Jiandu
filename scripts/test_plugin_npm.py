@@ -63,6 +63,14 @@ class PluginNpmTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, reason):
                 npm.download_release(self.archive.parent, "0.9.0", run)
 
+    @patch("plugin_npm.download_release")
+    @patch("plugin_npm.package", return_value=b"prepared")
+    @patch("plugin_npm.already_published", return_value=False)
+    def test_new_stable_upload_requires_signed_metadata(self, existing, package, download):
+        with self.assertRaisesRegex(ValueError, "signed release metadata"):
+            npm.prepare({"inputs": {"version": "3.14.15", "operation": "publish"}}, self.archive)
+        self.assertEqual(self.archive.read_bytes(), self.data)
+
     def test_activate_is_manual_and_pinned(self):
         for version in ["0.8.1", "latest", "v0.8.0", "0.8.0-oidc.0", "0.8.0\nx=1"]:
             with self.assertRaises(ValueError):

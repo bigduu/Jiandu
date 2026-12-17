@@ -101,6 +101,11 @@ def package(directory, version, activate=False, public_key_file=DEFAULT_PUBLIC_K
         "repository": {"type": "git", "url": f"git+https://github.com/{REPO}.git"},
         "homepage": "https://github.com/" + REPO,
     }
+    if (directory / "bamboo-release.json").exists():
+        metadata["bambooRelease"] = {
+            "payload": (directory / "bamboo-release.json").read_bytes().decode(),
+            "signature": (directory / "bamboo-release.json.sig").read_text().strip(),
+        }
     bundle = directory / bundle_name(version)
     entries = [
         ("package/package.json", json_bytes(metadata), 0o644),
@@ -182,10 +187,13 @@ def prepare(event, path):
     with tempfile.TemporaryDirectory() as tmp:
         download_release(Path(tmp), version, event.get("workflow_run"))
         data = package(Path(tmp), version, activate=operation == "activate")
+        signed_release = (Path(tmp) / "bamboo-release.json").is_file()
     if operation == "activate":
         version = ACTIVATION
     if already_published(version, data):
         return
+    if operation == "publish" and not signed_release:
+        raise ValueError("New stable packages require signed release metadata")
     print(f"Prepared {PACKAGE}@{version} {integrity(data)}")
     if operation != "verify":
         path.write_bytes(data)

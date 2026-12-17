@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from package_plugin import bundle_name, json_bytes, verify_release, workspace_version, write_checksums
+from package_plugin import TARGETS, artifact_name, verify_artifact, sha256, bundle_name, json_bytes, verify_release, workspace_version, write_checksums
 
 
 ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
@@ -47,6 +47,20 @@ def verify_signature(path, signature, public_key):
                 "-inkey", key_path, "-in", path, "-sigfile", sig_path)
 
 
+def release_payload(directory, version):
+    manifest = (directory / "plugin.json").read_bytes()
+    artifacts = json.loads(manifest)["artifacts"]
+    return json_bytes({
+        "schema": "bamboo-plugin-release/v1", "id": "jiandu", "version": version,
+        "sha256": sha256((directory / bundle_name(version)).read_bytes()),
+        "manifest_sha256": sha256(manifest),
+        "executable_sha256": {
+            os: sha256(verify_artifact(directory / artifact_name(version, os), os, artifacts[os]["sha256"]))
+            for os in TARGETS
+        },
+    })
+
+
 def verify_signed(directory, version, public_key_file=DEFAULT_PUBLIC_KEY_FILE):
     verify_release(directory, version)
     public_key = read_public_key(public_key_file)
@@ -55,6 +69,11 @@ def verify_signed(directory, version, public_key_file=DEFAULT_PUBLIC_KEY_FILE):
         raise ValueError("unexpected publisher key record")
     if key["public_key"] != public_key:
         raise ValueError("publisher key does not match the reviewed public anchor")
+    receipt = directory / "bamboo-release.json"
+    if receipt.exists():
+        if receipt.read_bytes() != release_payload(directory, version):
+            raise ValueError("signed release metadata differs from the actual binaries")
+        verify_signature(receipt, directory / "bamboo-release.json.sig", public_key)
     for name in ["plugin.json", bundle_name(version)]:
         verify_signature(directory / name, directory / (name + ".sig"), public_key)
 
@@ -67,7 +86,8 @@ def sign(directory, version, key_file, public_key_file=DEFAULT_PUBLIC_KEY_FILE):
         raise ValueError("provisioned signing key is not Ed25519")
     if public_der[len(ED25519_SPKI_PREFIX):].hex() != public_key:
         raise ValueError("provisioned signing key does not match the reviewed public anchor")
-    for name in ["plugin.json", bundle_name(version)]:
+    (directory / "bamboo-release.json").write_bytes(release_payload(directory, version))
+    for name in ["plugin.json", bundle_name(version), "bamboo-release.json"]:
         signature = openssl("pkeyutl", "-sign", "-rawin", "-inkey", key_file, "-in", directory / name)
         if len(signature) != 64:
             raise ValueError("unexpected Ed25519 signature length")
@@ -77,7 +97,7 @@ def sign(directory, version, key_file, public_key_file=DEFAULT_PUBLIC_KEY_FILE):
         "public_key": public_key,
     }))
     names = [line.split("  ", 1)[1] for line in (directory / "SHA256SUMS").read_text().splitlines()]
-    write_checksums(directory, set(names) | {"plugin.json.sig", bundle_name(version) + ".sig", "publisher-key.json"})
+    write_checksums(directory, set(names) | {"bamboo-release.json", "bamboo-release.json.sig", "plugin.json.sig", bundle_name(version) + ".sig", "publisher-key.json"})
     verify_signed(directory, version, public_key_file)
 
 
