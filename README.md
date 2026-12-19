@@ -1,5 +1,7 @@
 # Jiandu 简牍
 
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/jiandu/)
+
 [English](README.md) · [简体中文](README.zh-CN.md)
 
 **One shared memory for all your coding agents.** Claude Code, Codex, Cursor
