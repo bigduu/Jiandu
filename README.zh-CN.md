@@ -1,3 +1,5 @@
+<img align="right" src="assets/jiandu-icon.png" width="96" height="96" alt="简牍">
+
 # 简牍 Jiandu
 
 [English](README.md) · [简体中文](README.zh-CN.md)
