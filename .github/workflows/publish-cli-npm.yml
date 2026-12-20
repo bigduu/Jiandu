@@ -1,0 +1,121 @@
+name: Publish Jiandu CLI to npm
+run-name: "Jiandu CLI ${{ inputs.version || github.event.workflow_run.head_sha }} • ${{ inputs.operation || 'publish' }}"
+
+on:
+  workflow_run:
+    workflows: [Jiandu optional plugin producer]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable Jiandu release version without v
+        type: string
+        required: true
+      operation:
+        description: Verify or publish the standalone launcher
+        type: choice
+        options: [verify, publish]
+        required: true
+        default: verify
+
+permissions: {}
+
+concurrency:
+  group: jiandu-cli-npm
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'bigduu/Jiandu' &&
+      github.event.repository.default_branch == 'main' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'workflow_dispatch' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      missing: ${{ steps.pack.outputs.missing }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+      version: ${{ steps.pack.outputs.version }}
+      artifact: cli-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify stable release and pack only its tagged npm files
+        id: pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/cli_npm.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.pack.outputs.version != ''
+        with:
+          name: cli-${{ github.run_attempt }}
+          path: cli.tgz
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: verify
+    if: >-
+      github.repository == 'bigduu/Jiandu' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_run' || inputs.operation == 'publish') &&
+      needs.verify.outputs.missing == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: npm-cli
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ needs.verify.outputs.artifact }}
+      - name: Publish the verified launcher with npm Trusted Publishing
+        env:
+          EXPECTED: ${{ needs.verify.outputs.sha256 }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          NPM_CONFIG_REGISTRY: https://registry.npmjs.org
+        run: |
+          set -euo pipefail
+          echo "$EXPECTED  cli.tgz" | sha256sum -c -
+          package=@bigduu/jiandu
+          tags=$(curl -fsS --connect-timeout 10 --max-time 30 "$NPM_CONFIG_REGISTRY/$package" | jq -e '."dist-tags"')
+          # A first manual release may be on the bootstrap tag alone.
+          jq -e --arg version "$VERSION" '
+            def stable: select(test("^[0-9]+[.][0-9]+[.][0-9]+$")) | split(".") | map(tonumber);
+            ($version | stable) > ((.latest // .bootstrap) | stable)' <<<"$tags"
+          npm publish ./cli.tgz --ignore-scripts --access public --provenance --tag latest --fetch-retries=0
+
+          # An acknowledged upload can take minutes to reach every npm edge.
+          # Retry reads only and check both the exact archive and the default tag.
+          deadline=$((SECONDS + 780))
+          verified=false
+          while (( SECONDS < deadline )); do
+            if [[ "$verified" == false ]] && curl -fsS --connect-timeout 10 --max-time 30 \
+              "$NPM_CONFIG_REGISTRY/$package/-/jiandu-$VERSION.tgz" -o published.tgz; then
+              echo "$EXPECTED  published.tgz" | sha256sum -c - || exit 1
+              verified=true
+            fi
+            if [[ "$verified" == true ]] && \
+              current=$(npm view "$package" dist-tags --json --prefer-online --fetch-retries=0 --fetch-timeout=15000) && \
+              jq -e --arg v "$VERSION" '.latest == $v' <<<"$current"; then
+              exit 0
+            fi
+            echo "Waiting for $package@$VERSION and latest"
+            sleep 10
+          done
+          echo "::error::Timed out verifying $package@$VERSION (tarball verified=$verified)"
+          exit 1

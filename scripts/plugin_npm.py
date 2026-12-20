@@ -89,6 +89,7 @@ def download_release(directory, version, run):
     digests = {path.name: "sha256:" + sha256(path.read_bytes()) for path in directory.iterdir()}
     if digests != {asset["name"]: asset["digest"] for asset in release["assets"]}:
         raise ValueError("release assets differ from GitHub digests")
+    return source
 
 
 def package(directory, version, activate=False, public_key_file=DEFAULT_PUBLIC_KEY_FILE):

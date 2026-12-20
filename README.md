@@ -90,6 +90,25 @@ python3 -B scripts/package_desktop.py --output target/desktop
 
 ### Command line
 
+With Node.js 18 or newer, install the standalone CLI globally. Use
+`npm update -g @bigduu/jiandu` for later updates. Check the installed package
+version with `npm ls` and confirm the executable starts with `jiandu --help`.
+
+```sh
+npm install --global @bigduu/jiandu@latest
+npm ls --global --depth=0 @bigduu/jiandu
+jiandu --help
+```
+
+The launcher downloads the matching GitHub Release at install time or on
+first use and checks it against `SHA256SUMS`. It supports macOS on Apple
+Silicon and Intel, Windows x64 and Linux x64 with glibc 2.35 or newer.
+Windows and Linux ARM64 builds are unavailable. Bamboo manages the signed
+`@bigduu/jiandu-plugin` separately through Bodhi. The macOS desktop app
+bundles its own executable. Updating the global CLI leaves both unchanged.
+
+### Other CLI installation options
+
 Download a prebuilt archive for macOS universal, Windows x64, or Linux x64.
 Verify its SHA-256 against the accompanying `SHA256SUMS` before extracting it.
 [GitHub releases](https://github.com/bigduu/Jiandu/releases/latest)
@@ -142,7 +161,7 @@ the **same `--project-id`**. Give each client its own `--session-id` (optional
 default from v0.3.0; still recommended so Session memory stays separate). IDs may contain letters,
 digits, `-` and `_`. Replace `/Users/you` with your home directory; JSON and
 TOML do not expand `~`. The command below is the installed `jiandu` binary.
-With npm, use `npx` and put `-y` and `@bigduu/jiandu` ahead of the same flags
+To run without a global install, use `npx` and put `-y` and `@bigduu/jiandu` ahead of the same flags
 (see [Install](#install)).
 
 **Claude Code:**
@@ -604,6 +623,28 @@ Bamboo responsibilities. Bamboo also owns Dream synthesis prompts, model choice,
 cadence, failure policy, and prompt placement; Jiandu only persists the resulting
 generation-stamped snapshot. Other agents use `jiandu-mcp` as shared memory
 without depending on Bamboo runtime types.
+
+## Publishing the standalone CLI
+
+When **Jiandu optional plugin producer** publishes a stable GitHub Release,
+[publish-cli-npm.yml](https://github.com/bigduu/Jiandu/actions/workflows/publish-cli-npm.yml)
+runs automatically on `main`. For a manual check, use the version without `v`.
+Change `verify` to `publish` to publish that release.
+
+```sh
+gh workflow run publish-cli-npm.yml --repo bigduu/Jiandu --ref main \
+  -f version=0.10.1 -f operation=verify
+```
+
+For first-time setup, restrict the GitHub environment `npm-cli` to `main`.
+If the npm package does not exist, run `verify` for `0.10.0`, download the
+verified tarball, save it as `jiandu-cli.tgz` and publish it interactively
+with `npm publish ./jiandu-cli.tgz --access public --ignore-scripts --tag bootstrap`.
+In the settings for `@bigduu/jiandu`, add a [trusted publisher](https://docs.npmjs.com/trusted-publishers/)
+for GitHub Actions, repository `bigduu/Jiandu`, workflow `publish-cli-npm.yml`
+and environment `npm-cli`. Allow direct `npm publish`. Within two days, run
+`publish` for `0.10.1`. After the workflow succeeds, check
+`npm view @bigduu/jiandu dist-tags.latest`.
 
 ## Verify
 

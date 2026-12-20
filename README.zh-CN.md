@@ -78,6 +78,22 @@ python3 -B scripts/package_desktop.py --output target/desktop
 
 ### 命令行
 
+使用 Node.js 18 或更新版本即可全局安装独立 CLI。以后用 `npm update -g @bigduu/jiandu` 更新。
+用 `npm ls` 查看已安装的包版本，再用 `jiandu --help` 确认程序能启动。
+
+```sh
+npm install --global @bigduu/jiandu@latest
+npm ls --global --depth=0 @bigduu/jiandu
+jiandu --help
+```
+
+启动器在安装或首次运行时从 GitHub Releases 下载对应版本，用 `SHA256SUMS` 校验。
+支持 macOS（Apple Silicon 和 Intel）、Windows x64 和 Linux x64（glibc 2.35 及以上）。
+Windows 和 Linux 暂无 ARM64 版本。Bamboo 通过 Bodhi 单独管理签名插件
+`@bigduu/jiandu-plugin`，macOS 桌面应用也自带可执行文件。更新全局 CLI 不会更新这两者。
+
+### 其他命令行安装方式
+
 可以下载 macOS 通用版、Windows x64 或 Linux x64 的预编译压缩包。解压前用发布附带的 `SHA256SUMS`
 核对 SHA-256。 [GitHub Releases](https://github.com/bigduu/Jiandu/releases/latest)
 
@@ -122,7 +138,7 @@ Bodhi 的内置记忆不依赖单独安装 Jiandu CLI。本源码还提供了[�
 要共享项目记忆，每个客户端都要用**同一个 `--data-dir`** 和**同一个 `--project-id`** 启动。
 每个客户端各用一个自己的 `--session-id`（从 v0.3.0 起为可选默认值；仍建议填写，以便会话记忆分开）。ID 只能
 包含字母、数字、`-` 和 `_`。把 `/Users/you` 换成你的用户目录；JSON 和 TOML 不会展开 `~`。
-下面示例里的命令是已安装的 `jiandu` 可执行文件。如果用 npm，把命令换成 `npx`，并在同样的参数前加上
+下面的示例使用已安装的 `jiandu` 可执行文件。如果没有全局安装，把命令换成 `npx`，并在原有参数前加上
 `-y` 和 `@bigduu/jiandu`（见[安装](#安装)）。
 
 **Claude Code：**
@@ -510,6 +526,27 @@ Bamboo 可以直接使用 `jiandu-memory`，并在组装动态上下文时优化
 预算仍由 Bamboo 负责。Bamboo 还负责 Dream 的生成提示词、模型选择、节奏、失败策略和提示词位置；
 简牍只保存最终带代际标记的快照。其他 agent 把 `jiandu-mcp` 当作共享记忆使用，不依赖 Bamboo 的
 运行时类型。
+
+## 发布独立 CLI
+
+**Jiandu optional plugin producer** 发布正式版 GitHub Release 后，
+[publish-cli-npm.yml](https://github.com/bigduu/Jiandu/actions/workflows/publish-cli-npm.yml)
+会在 `main` 上自动运行。手动验证时填写不带 `v` 的版本号。将 `verify` 改为 `publish`
+即可发布对应的正式版。
+
+```sh
+gh workflow run publish-cli-npm.yml --repo bigduu/Jiandu --ref main \
+  -f version=0.10.1 -f operation=verify
+```
+
+首次配置时，将 GitHub 环境 `npm-cli` 限制为仅允许 `main` 分支。如 npm 上还没有这个包，
+先对历史版本 `0.10.0` 运行 `verify`，下载校验过的压缩包并保存为 `jiandu-cli.tgz`，
+执行 `npm publish ./jiandu-cli.tgz --access public --ignore-scripts --tag bootstrap`，
+按提示完成身份验证。在 `@bigduu/jiandu` 的 npm 设置中添加 GitHub Actions
+[Trusted Publisher](https://docs.npmjs.com/trusted-publishers/)，仓库填 `bigduu/Jiandu`，
+工作流文件名填 `publish-cli-npm.yml`，环境填 `npm-cli`，允许直接执行 `npm publish`。
+绑定后两天内对 `0.10.1` 运行 `publish`，成功后用
+`npm view @bigduu/jiandu dist-tags.latest` 核对默认版本。
 
 ## 验证
 

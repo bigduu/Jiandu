@@ -12,6 +12,17 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  launcher:
+    name: Standalone npm launcher
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm test --prefix npm
+
   msrv:
     name: Rust 1.95 workspace contract
     runs-on: ubuntu-latest
