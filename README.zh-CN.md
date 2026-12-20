@@ -63,6 +63,10 @@ macOS 11 及以上版本可从提供桌面应用的发布页下载通用版 `dev
 `development-app.zip`。请先用对应的 `.sha256` 文件核对下载，再把 **Jiandu.app**
 拖入「应用程序」并从那里打开。开发构建使用 ad-hoc 签名，未经 Apple 公证，Gatekeeper 可能拦截下载的应用。
 
+提供 `bamboo-desktop.json` 的桌面版本支持 Bamboo 使用 Jiandu 发布者公钥验证应用 ZIP。
+Ed25519 签名覆盖 `payload` 字符串的完整 UTF-8 字节，包括末尾换行符。
+`bamboo-desktop-release/v1` 记录了 Jiandu 标识、发布版本和 ZIP 的 SHA-256。旧版本可能没有这份独立签名文件。
+
 应用内置只读记忆控制台。关闭窗口时，专用的本地回环服务也会退出。默认目录为 `~/.jiandu`。
 如需查看 Bamboo 使用的记忆，在「记忆 → 选择记忆目录…」中选择 Bamboo 的 Jiandu MCP
 配置里 `--data-dir` 指向的目录。应用不会自动导入或迁移数据。

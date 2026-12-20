@@ -59,32 +59,82 @@ class PluginPackageTests(unittest.TestCase):
             "{}  {}\n".format(producer.sha256((self.output / name).read_bytes()), name)
             for name in names), encoding="utf-8")
 
+    def add_desktop(self, binary):
+        archive, image = [self.artifacts / name for name in producer.desktop_names(self.version)]
+        image.write_bytes(b"fixture disk image")
+        with zipfile.ZipFile(archive, "w") as app:
+            app.writestr("Jiandu.app/Contents/Info.plist", plistlib.dumps(dict(
+                CFBundleIdentifier="io.github.bigduu.Jiandu", CFBundleExecutable="Jiandu",
+                CFBundleShortVersionString=self.version)))
+            app.writestr("Jiandu.app/Contents/Helpers/jiandu", binary)
+            app.writestr("Jiandu.app/Contents/MacOS/Jiandu", b"launcher")
+        for file in [archive, image]:
+            (self.artifacts / (file.name + ".sha256")).write_bytes(
+                f"{producer.sha256(file.read_bytes())}  {file.name}\n".encode())
+        producer.assemble(self.artifacts, self.output, self.version, desktop=True)
+        return self.output / archive.name, self.output / image.name
+
     def test_desktop_release_verifies_identity_sidecars_and_exact_helper(self):
         self.candidate()
         with self.assertRaisesRegex(ValueError, "missing desktop"):
             producer.assemble(self.artifacts, self.output, self.version, desktop=True)
-        archive, image = [self.artifacts / name for name in producer.desktop_names(self.version)]
-        image.write_bytes(b"fixture disk image")
-        for binary in [self.binary.read_bytes(), b"different CLI"]:
-            with zipfile.ZipFile(archive, "w") as app:
-                app.writestr("Jiandu.app/Contents/Info.plist", plistlib.dumps(dict(
-                    CFBundleIdentifier="io.github.bigduu.Jiandu", CFBundleExecutable="Jiandu",
-                    CFBundleShortVersionString=self.version)))
-                app.writestr("Jiandu.app/Contents/Helpers/jiandu", binary)
-                app.writestr("Jiandu.app/Contents/MacOS/Jiandu", b"launcher")
-            for file in [archive, image]:
-                (self.artifacts / (file.name + ".sha256")).write_bytes(
-                    f"{producer.sha256(file.read_bytes())}  {file.name}\n".encode())
-            producer.assemble(self.artifacts, self.output, self.version, desktop=True)
-            if binary != self.binary.read_bytes():
-                with self.assertRaisesRegex(ValueError, "desktop identity"):
-                    producer.verify_release(self.output, self.version)
-                continue
-            producer.verify_release(self.output, self.version, desktop=True)
-            (self.output / image.name).write_bytes(b"changed")
-            self.rewrite_checksums()
-            with self.assertRaisesRegex(ValueError, "desktop checksum"):
-                producer.verify_release(self.output, self.version)
+        _, image = self.add_desktop(self.binary.read_bytes())
+        producer.verify_release(self.output, self.version, desktop=True)
+        image.write_bytes(b"changed")
+        self.rewrite_checksums()
+        with self.assertRaisesRegex(ValueError, "desktop checksum"):
+            producer.verify_release(self.output, self.version)
+        self.add_desktop(b"different CLI")
+        with self.assertRaisesRegex(ValueError, "desktop identity"):
+            producer.verify_release(self.output, self.version)
+
+    def test_signed_desktop_receipt_binds_zip_and_preserves_legacy_npm_bytes(self):
+        self.candidate()
+        archive, _ = self.add_desktop(self.binary.read_bytes())
+        signer.sign(self.output, self.version, self.fixture_key_file(), self.public_key_file, require_desktop=True)
+        receipt = self.output / "bamboo-desktop.json"
+        record = json.loads(receipt.read_bytes())
+        self.assertEqual(set(record), {"payload", "signature"})
+        self.assertRegex(record["signature"], r"^[0-9a-f]{128}$")
+        self.assertEqual(json.loads(record["payload"]), {
+            "schema": "bamboo-desktop-release/v1", "id": "jiandu", "version": self.version,
+            "app_sha256": producer.sha256(archive.read_bytes()),
+        })
+        self.assertIn(f"{producer.sha256(receipt.read_bytes())}  {receipt.name}\n",
+                      (self.output / "SHA256SUMS").read_text())
+        plugin = npm.package(self.output, self.version, public_key_file=self.public_key_file)
+        self.assertNotIn("app_sha256", json.loads((self.output / "bamboo-release.json").read_bytes()))
+        receipt.unlink()
+        self.rewrite_checksums()
+        self.assertEqual(plugin, npm.package(self.output, self.version, public_key_file=self.public_key_file))
+        with self.assertRaisesRegex(ValueError, "missing signed desktop receipt"):
+            signer.verify_signed(self.output, self.version, self.public_key_file, require_desktop=True)
+
+    def test_desktop_verification_rejects_tampering_even_with_consistent_checksums(self):
+        self.candidate()
+        archive, _ = self.add_desktop(self.binary.read_bytes())
+        signer.sign(self.output, self.version, self.fixture_key_file(), self.public_key_file)
+        receipt = self.output / "bamboo-desktop.json"
+        original = json.loads(receipt.read_bytes())
+        for change, error in [
+            (dict(signature="00" * 64), subprocess.CalledProcessError),
+            (dict(signature=original["signature"].upper()), ValueError),
+            (dict(payload=original["payload"].strip()), ValueError),
+            (dict(extra="field"), ValueError),
+        ]:
+            with self.subTest(change=change):
+                receipt.write_bytes(producer.json_bytes(dict(original, **change)))
+                self.rewrite_checksums()
+                with self.assertRaises(error):
+                    signer.verify_signed(self.output, self.version, self.public_key_file)
+        receipt.write_bytes(producer.json_bytes(original))
+        with zipfile.ZipFile(archive, "a") as app:
+            app.comment = b"changed ZIP, same CLI"
+        (self.output / (archive.name + ".sha256")).write_bytes(
+            f"{producer.sha256(archive.read_bytes())}  {archive.name}\n".encode())
+        self.rewrite_checksums()
+        with self.assertRaisesRegex(ValueError, "desktop receipt differs"):
+            signer.verify_signed(self.output, self.version, self.public_key_file)
 
     def test_all_platform_archives_are_deterministic_with_one_root_binary(self):
         for platform in producer.TARGETS:
@@ -247,6 +297,7 @@ class PluginPackageTests(unittest.TestCase):
         signer.sign(self.output, self.version, key_file, self.public_key_file)
         signer.verify_signed(self.output, self.version, self.public_key_file)
         producer.verify_release(self.output, self.version)
+        self.assertFalse((self.output / "bamboo-desktop.json").exists())
         self.assertEqual(json.loads((self.output / "publisher-key.json").read_text())["public_key"],
                          self.test_public_key)
         for name in ["plugin.json", producer.bundle_name(self.version)]:

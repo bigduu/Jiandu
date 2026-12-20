@@ -23,6 +23,7 @@ TARGETS = {
     "linux": ("x86_64-unknown-linux-gnu", "tar.gz", "jiandu"),
 }
 RELEASE_BASE = "https://github.com/bigduu/Jiandu/releases/download"
+DESKTOP_RECEIPT = "bamboo-desktop.json"
 
 
 def workspace_version():
@@ -210,7 +211,7 @@ def write_checksums(directory, names):
 
 
 def verify_release(directory, version, desktop=False):
-    """Validate the candidate before publishing; never extract unverified data."""
+    """Verify the inventory and return the exact desktop payload, if applicable."""
     validate_version(version)
     required = {artifact_name(version, platform) for platform in TARGETS}
     required.update(["plugin.json", bundle_name(version), "catalog-entry.json"])
@@ -219,6 +220,10 @@ def verify_release(directory, version, desktop=False):
     if desktop:
         required.update(desktop_assets(version))
     signed_names = {"plugin.json.sig", bundle_name(version) + ".sig", "publisher-key.json"}
+    if (directory / DESKTOP_RECEIPT).exists():
+        if not desktop:
+            raise ValueError("desktop receipt requires the desktop archives")
+        signed_names.update({DESKTOP_RECEIPT, "bamboo-release.json", "bamboo-release.json.sig"})
     if (directory / "bamboo-release.json").exists() or (directory / "bamboo-release.json.sig").exists():
         signed_names.update({"bamboo-release.json", "bamboo-release.json.sig"})
     if any((directory / name).exists() for name in signed_names):
@@ -263,6 +268,11 @@ def verify_release(directory, version, desktop=False):
     catalog = json.loads((directory / "catalog-entry.json").read_text(encoding="utf-8"))
     if catalog != {"id": "jiandu", "version": version, "url": base + bundle.name, "sha256": checksums[bundle.name]}:
         raise ValueError("catalog bundle identity differs from checksums")
+    if desktop:
+        return json_bytes({
+            "schema": "bamboo-desktop-release/v1", "id": "jiandu", "version": version,
+            "app_sha256": checksums[desktop_names(version)[0]],
+        })
 
 
 def main():
