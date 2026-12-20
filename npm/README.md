@@ -11,19 +11,27 @@ does not include the Rust source.
 
 MCP Registry name: `io.github.bigduu/jiandu`.
 
+## Install or update the standalone CLI
+
+Use Node.js 18 or newer. Update with `npm update -g @bigduu/jiandu`.
+After installation, use `npm ls` to check the package version and `jiandu --help` to check startup.
+
 ```sh
-npx @bigduu/jiandu --help
-npm i -g @bigduu/jiandu
+npm install --global @bigduu/jiandu@latest
+npm ls --global --depth=0 @bigduu/jiandu
+jiandu --help
 ```
+
+To try the CLI without a global install, run `npx -y @bigduu/jiandu --help`.
+Updating this launcher leaves the signed Bamboo plugin `@bigduu/jiandu-plugin`
+and the executable bundled with the macOS desktop app `Jiandu.app` unchanged.
 
 | Platform | Release asset |
 | --- | --- |
 | macOS (Apple Silicon and Intel) | `jiandu-v0.10.1-universal-apple-darwin.tar.gz` |
 | Windows x64 | `jiandu-v0.10.1-x86_64-pc-windows-msvc.zip` |
-| Linux x64 (gnu) | `jiandu-v0.10.1-x86_64-unknown-linux-gnu.tar.gz` |
-| Windows ARM64, Linux ARM64, and other machines | not published; the launcher exits with an error |
-
-Requires Node.js 18 or newer. Confirm the install with `npx @bigduu/jiandu --help`.
+| Linux x64 (glibc 2.35 or newer) | `jiandu-v0.10.1-x86_64-unknown-linux-gnu.tar.gz` |
+| Windows ARM64, Linux ARM64, and other machines | No release asset is available |
 
 For an MCP client, pass `-y` so `npx` does not prompt, and pass the same
 `--data-dir` to every client that should share memory:
