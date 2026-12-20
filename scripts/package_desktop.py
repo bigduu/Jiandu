@@ -56,7 +56,8 @@ def build(tmp, cli, version):
     helper = contents / "Helpers/jiandu"
     shutil.copyfile(cli, helper)
     helper.chmod(0o755)
-    run("lipo", helper, "-verify_arch", "arm64", "x86_64")
+    for arch in ["arm64", "x86_64"]:
+        run("lipo", helper, "-verify_arch", arch)
     run("codesign", "--verify", "--strict", helper)
     executable = contents / "MacOS/Jiandu"
     for arch in ["arm64", "x86_64"]:
@@ -69,7 +70,8 @@ def build(tmp, cli, version):
 
 def verify(app, tmp, version):
     run("codesign", "--verify", "--deep", "--strict", app)
-    run("lipo", app / "Contents/MacOS/Jiandu", "-verify_arch", "arm64", "x86_64")
+    for arch in ["arm64", "x86_64"]:
+        run("lipo", app / "Contents/MacOS/Jiandu", "-verify_arch", arch)
     smoke(app / "Contents/Helpers/jiandu", version)
     empty = tmp / "empty memory"
     result = subprocess.run([app / "Contents/MacOS/Jiandu", "--smoke-test", empty],
