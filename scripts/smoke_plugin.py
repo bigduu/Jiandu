@@ -72,6 +72,10 @@ def smoke(binary, version):
     smoke_shared_encoder(binary)
     with tempfile.TemporaryDirectory(prefix="jiandu-plugin-smoke-") as temporary:
         root = Path(temporary) / "memory"
+        for flag in ("--version", "-V"):
+            result = subprocess.run([str(binary), flag], capture_output=True, text=True, timeout=15, check=True)
+            if result.stdout != f"jiandu {version}\n" or result.stderr:
+                raise ValueError(f"unexpected CLI version output for {flag}")
         help_result = subprocess.run([str(binary), "--help"], capture_output=True, text=True, timeout=15, check=True)
         if "--data-dir" not in help_result.stdout or root.exists():
             raise ValueError("CLI help or isolated data root check failed")
@@ -142,4 +146,4 @@ if __name__ == "__main__":
     parser.add_argument("--version", required=True)
     arguments = parser.parse_args()
     smoke(arguments.binary.resolve(strict=True), arguments.version)
-    print("verified shared encoder, CLI help, exact MCP version, one memory tool, and no store initialization")
+    print("verified shared encoder, CLI help, exact CLI and MCP versions, one memory tool, and no store initialization")

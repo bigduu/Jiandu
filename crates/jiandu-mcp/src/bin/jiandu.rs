@@ -9,6 +9,7 @@ mod learning;
 mod passages;
 
 enum AppCommand {
+    Version,
     Passages,
     Host(PathBuf),
     Learning(Vec<String>),
@@ -37,6 +38,10 @@ struct UiConfig {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match parse_args(env::args().skip(1))? {
+        AppCommand::Version => {
+            println!("jiandu {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         AppCommand::Passages => Ok(passages::run(io::stdin().lock(), io::stdout().lock())?),
         AppCommand::Host(root) => Ok(host::serve(root).await?),
         AppCommand::Learning(args) => Ok(learning::run(args).await?),
@@ -72,6 +77,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 fn parse_args(arguments: impl IntoIterator<Item = String>) -> io::Result<AppCommand> {
     let mut arguments = arguments.into_iter();
     match arguments.next() {
+        Some(flag) if matches!(flag.as_str(), "--version" | "-V") => {
+            if arguments.next().is_some() {
+                return Err(invalid_input(format!("{flag} takes no arguments")));
+            }
+            Ok(AppCommand::Version)
+        }
         Some(command) if command == "host-v1" || command == "desktop-ui" => {
             if arguments.next().as_deref() != Some("--data-dir") {
                 return Err(invalid_input(format!("{command} requires --data-dir PATH")));
@@ -233,7 +244,7 @@ fn required_path(value: Option<String>, flag: &str) -> io::Result<PathBuf> {
 
 fn print_help() {
     println!(
-        "Usage:\n  jiandu --data-dir <PATH> [--session-id <ID>] [--project-id <ID>]\n  jiandu ui [--data-dir <PATH>] [--port <PORT>]\n  jiandu passages < requests.jsonl\n  jiandu learning <pending|confirmed|verified|failed|corrected|maintain|forget> --data-dir <PATH> --scope <global|project|section> [--project-id ID] [--section-id ID] [--id LESSON] [--event ID]\n  jiandu import-bamboo --source-data-dir <BAMBOO_DATA_DIR> --data-dir <EMPTY_JIANDU_DATA_DIR>\n\nSession and Project ids are optional defaults. Hosts can supply per-call identities in tools/call _meta[\"io.github.bigduu.jiandu/context\"].\nThe console defaults to ~/.jiandu and an available IPv4 loopback port."
+        "Usage:\n  jiandu --version | -V\n  jiandu --data-dir <PATH> [--session-id <ID>] [--project-id <ID>]\n  jiandu ui [--data-dir <PATH>] [--port <PORT>]\n  jiandu passages < requests.jsonl\n  jiandu learning <pending|confirmed|verified|failed|corrected|maintain|forget> --data-dir <PATH> --scope <global|project|section> [--project-id ID] [--section-id ID] [--id LESSON] [--event ID]\n  jiandu import-bamboo --source-data-dir <BAMBOO_DATA_DIR> --data-dir <EMPTY_JIANDU_DATA_DIR>\n\nSession and Project ids are optional defaults. Hosts can supply per-call identities in tools/call _meta[\"io.github.bigduu.jiandu/context\"].\nThe console defaults to ~/.jiandu and an available IPv4 loopback port."
     );
 }
 
@@ -352,6 +363,7 @@ mod tests {
     fn rejects_missing_and_unknown_flags() {
         assert!(parse_args(Vec::<String>::new()).is_err());
         assert!(parse_args(["--http".to_string()]).is_err());
+        assert!(parse_args(["--version".into(), "ui".into()]).is_err());
         assert!(
             parse_args([
                 "import-bamboo".to_string(),

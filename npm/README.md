@@ -2,7 +2,7 @@
 
 Node launcher for [Jiandu](https://github.com/bigduu/Jiandu) (简牍), a local
 shared-memory MCP server. On install, or on first launch if install scripts
-were skipped, it downloads the prebuilt **v0.10.1** GitHub Release binary for
+were skipped, it downloads the prebuilt **v0.10.2** GitHub Release binary for
 this machine and checks the archive against the release `SHA256SUMS`.
 
 Homebrew and `cargo install jiandu-mcp --locked` remain
@@ -14,11 +14,11 @@ MCP Registry name: `io.github.bigduu/jiandu`.
 ## Install or update the standalone CLI
 
 Use Node.js 18 or newer. Update with `npm update -g @bigduu/jiandu`.
-After installation, use `npm ls` to check the package version and `jiandu --help` to check startup.
+Use `jiandu --version` or `jiandu -V` to print the CLI version without starting the memory server.
 
 ```sh
 npm install --global @bigduu/jiandu@latest
-npm ls --global --depth=0 @bigduu/jiandu
+jiandu --version
 jiandu --help
 ```
 
@@ -28,9 +28,9 @@ and the executable bundled with the macOS desktop app `Jiandu.app` unchanged.
 
 | Platform | Release asset |
 | --- | --- |
-| macOS (Apple Silicon and Intel) | `jiandu-v0.10.1-universal-apple-darwin.tar.gz` |
-| Windows x64 | `jiandu-v0.10.1-x86_64-pc-windows-msvc.zip` |
-| Linux x64 (glibc 2.35 or newer) | `jiandu-v0.10.1-x86_64-unknown-linux-gnu.tar.gz` |
+| macOS (Apple Silicon and Intel) | `jiandu-v0.10.2-universal-apple-darwin.tar.gz` |
+| Windows x64 | `jiandu-v0.10.2-x86_64-pc-windows-msvc.zip` |
+| Linux x64 (glibc 2.35 or newer) | `jiandu-v0.10.2-x86_64-unknown-linux-gnu.tar.gz` |
 | Windows ARM64, Linux ARM64, and other machines | No release asset is available |
 
 For an MCP client, pass `-y` so `npx` does not prompt, and pass the same
