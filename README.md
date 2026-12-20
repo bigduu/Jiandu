@@ -72,6 +72,12 @@ the matching sidecar. Drag **Jiandu.app** to Applications and open it there.
 These development builds are ad-hoc signed and have no Apple notarization.
 Gatekeeper may block downloaded builds.
 
+Desktop releases that include `bamboo-desktop.json` let Bamboo verify the
+Jiandu.app ZIP against the Jiandu publisher key. The Ed25519 signature covers
+the exact UTF-8 `payload` string, including its final newline. Its
+`bamboo-desktop-release/v1` fields identify Jiandu, the release version and
+the ZIP's SHA-256. Older releases can lack this separate receipt.
+
 The app opens a read-only WebKit console with a private loopback session.
 Closing the window ends the session. **记忆 → 选择记忆目录…** selects an
 existing store. Use the exact `--data-dir` from Bamboo’s Jiandu MCP configuration
