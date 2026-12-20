@@ -1,3 +1,5 @@
+<img align="right" src="assets/jiandu-icon.png" width="96" height="96" alt="Jiandu">
+
 # Jiandu 简牍
 
 [![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/jiandu/)
