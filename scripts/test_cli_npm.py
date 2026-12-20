@@ -95,7 +95,7 @@ class CliTests(unittest.TestCase):
     def test_workflow_keeps_oidc_in_publish_only(self):
         workflows = ROOT / ".github/workflows"
         self.assertFalse((workflows / "npm-publish.yml").exists())
-        source = (workflows / "publish-cli-npm.yml").read_text()
+        source = (workflows / "publish-cli-npm.yml").read_text(encoding="utf-8")
         verify, publish = source.split("\n  publish:\n")
         for token in ("NPM_TOKEN", "NODE_AUTH_TOKEN", "secrets."):
             self.assertNotIn(token, source)
