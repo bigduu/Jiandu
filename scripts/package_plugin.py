@@ -9,6 +9,7 @@ import gzip
 import hashlib
 import io
 import json
+import plistlib
 import re
 import tarfile
 import zipfile
@@ -119,7 +120,33 @@ def json_bytes(value):
     return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
-def assemble(artifacts, output, version):
+def desktop_names(version):
+    validate_version(version)
+    base = f"jiandu-v{version}-universal-apple-darwin-development-app"
+    return [base + ".zip", base + ".dmg"]
+
+
+def desktop_assets(version):
+    return [file for name in desktop_names(version) for file in (name, name + ".sha256")]
+
+
+def verify_desktop(directory, version, binary):
+    for name in desktop_names(version):
+        digest = sha256((directory / name).read_bytes())
+        if (directory / (name + ".sha256")).read_bytes() != f"{digest}  {name}\n".encode():
+            raise ValueError("desktop checksum mismatch: " + name)
+    with zipfile.ZipFile(directory / desktop_names(version)[0]) as archive:
+        base = "Jiandu.app/Contents/"
+        metadata = plistlib.loads(archive.read(base + "Info.plist"))
+        if (metadata.get("CFBundleShortVersionString") != version
+                or metadata.get("CFBundleIdentifier") != "io.github.bigduu.Jiandu"
+                or metadata.get("CFBundleExecutable") != "Jiandu"
+                or not archive.getinfo(base + "MacOS/Jiandu").file_size
+                or archive.read(base + "Helpers/jiandu") != binary):
+            raise ValueError("desktop identity differs from macOS release")
+
+
+def assemble(artifacts, output, version, desktop=False):
     validate_version(version)
     base = RELEASE_BASE + "/v" + version + "/"
     manifest = {
@@ -166,8 +193,14 @@ def assemble(artifacts, output, version):
     }))
     names = [artifact_name(version, platform) for platform in TARGETS]
     names += ["plugin.json", bundle.name, "catalog-entry.json"]
-    sums = "".join("{}  {}\n".format(sha256((output / name).read_bytes()), name) for name in sorted(names))
-    (output / "SHA256SUMS").write_text(sums, encoding="utf-8")
+    if desktop:
+        for name in desktop_assets(version):
+            path = artifacts / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("missing desktop release asset: " + name)
+            (output / name).write_bytes(path.read_bytes())
+            names.append(name)
+    write_checksums(output, names)
     return manifest
 
 
@@ -176,11 +209,15 @@ def write_checksums(directory, names):
     (directory / "SHA256SUMS").write_text(sums, encoding="utf-8")
 
 
-def verify_release(directory, version):
+def verify_release(directory, version, desktop=False):
     """Validate the candidate before publishing; never extract unverified data."""
     validate_version(version)
     required = {artifact_name(version, platform) for platform in TARGETS}
     required.update(["plugin.json", bundle_name(version), "catalog-entry.json"])
+    # Published CLI-only releases remain valid. Current release jobs require both formats.
+    desktop = desktop or any((directory / name).exists() for name in desktop_assets(version))
+    if desktop:
+        required.update(desktop_assets(version))
     signed_names = {"plugin.json.sig", bundle_name(version) + ".sig", "publisher-key.json"}
     if (directory / "bamboo-release.json").exists() or (directory / "bamboo-release.json.sig").exists():
         signed_names.update({"bamboo-release.json", "bamboo-release.json.sig"})
@@ -213,7 +250,9 @@ def verify_release(directory, version):
         artifact = manifest["artifacts"][platform]
         if artifact != {"url": base + path.name, "sha256": checksums[path.name]}:
             raise ValueError("artifact identity differs from checksums: " + platform)
-        verify_artifact(path, platform, artifact["sha256"])
+        binary = verify_artifact(path, platform, artifact["sha256"])
+        if desktop and platform == "macos":
+            verify_desktop(directory, version, binary)
     bundle = directory / bundle_name(version)
     with tarfile.open(bundle, "r:gz") as archive:
         entries = archive.getmembers()
@@ -239,16 +278,18 @@ def main():
     combine.add_argument("--output", type=Path, required=True)
     verify = commands.add_parser("verify")
     verify.add_argument("--directory", type=Path, required=True)
+    combine.add_argument("--desktop", action="store_true")
+    verify.add_argument("--desktop", action="store_true")
     args = parser.parse_args()
     validate_version(args.version)
     if args.command == "pack":
         print(pack_artifact(args.binary, args.platform, args.version, args.output))
     elif args.command == "assemble":
-        assemble(args.artifacts, args.output, args.version)
-        verify_release(args.output, args.version)
+        assemble(args.artifacts, args.output, args.version, args.desktop)
+        verify_release(args.output, args.version, args.desktop)
         print(args.output / "catalog-entry.json")
     else:
-        verify_release(args.directory, args.version)
+        verify_release(args.directory, args.version, args.desktop)
         print("verified Jiandu v" + args.version)
 
 

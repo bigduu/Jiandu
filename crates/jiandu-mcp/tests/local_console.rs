@@ -39,8 +39,15 @@ impl Reply {
 }
 impl Console {
     fn start(root: &Path) -> Self {
+        Self::launch(root, None)
+    }
+    fn launch(root: &Path, key: Option<&str>) -> Self {
         let child = Command::new(env!("CARGO_BIN_EXE_jiandu"))
-            .args(["ui", "--data-dir"])
+            .args([
+                if key.is_some() { "desktop-ui" } else { "ui" },
+                "--data-dir",
+            ])
+            .stdin(Stdio::piped())
             .arg(root)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -50,6 +57,15 @@ impl Console {
             child,
             address: "127.0.0.1:0".parse().unwrap(),
         };
+        if let Some(key) = key {
+            console
+                .child
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(key.as_bytes())
+                .unwrap();
+        }
         let stdout = console.child.stdout.take().unwrap();
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
@@ -658,4 +674,48 @@ async fn missing_indexes_remain_browsable_and_invalid_or_foreign_requests_fail_c
         1
     );
     assert_eq!(bytes(directory.path()), invalid_bytes);
+}
+
+#[test]
+fn desktop_console_requires_a_private_session_and_exits_on_pipe_close() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("private folder");
+    let key = "0123456789abcdef0123456789abcdef";
+    let mut desktop = Console::launch(&root, Some(key));
+    let cookie = format!("Cookie: jiandu={key}\r\n");
+    for path in ["/", "/console.js", "/api/catalog"] {
+        assert_eq!(desktop.request("GET", path, "").status, 403);
+        assert_eq!(
+            desktop
+                .request("GET", path, "Cookie: jiandu=invalid\r\n")
+                .status,
+            403
+        );
+        assert_eq!(desktop.request("GET", path, &cookie).status, 200);
+    }
+    assert_eq!(desktop.request("POST", "/api/catalog", &cookie).status, 405);
+    assert_eq!(
+        desktop
+            .request(
+                "GET",
+                "/api/catalog",
+                &format!("{cookie}Origin: http://other.invalid\r\n")
+            )
+            .status,
+        403
+    );
+    assert_eq!(
+        desktop.request("GET", "/api/catalog", &cookie).json()["data_dir"],
+        root.to_str().unwrap()
+    );
+    drop(desktop.child.stdin.take());
+    for _ in 0..100 {
+        if let Some(status) = desktop.child.try_wait().unwrap() {
+            assert!(status.success());
+            assert!(!root.exists());
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("Desktop helper did not stop on EOF");
 }

@@ -85,20 +85,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Build macOS universal CLI
+      - name: Build universal CLI and exercise the standalone Jiandu.app
         if: matrix.platform == 'macos'
-        env:
-          MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          cargo build --release --locked -p jiandu-mcp --bin jiandu --features local-semantic --target aarch64-apple-darwin
-          cargo build --release --locked -p jiandu-mcp --bin jiandu --features local-semantic --target x86_64-apple-darwin
-          mkdir -p target/universal
-          lipo -create target/aarch64-apple-darwin/release/jiandu target/x86_64-apple-darwin/release/jiandu -output target/universal/jiandu
-          lipo target/universal/jiandu -verify_arch arm64
-          lipo target/universal/jiandu -verify_arch x86_64
-          codesign --force --sign - target/universal/jiandu
-          codesign --verify --strict target/universal/jiandu
+          python3 -B scripts/package_desktop.py --output target/plugin-artifacts
       - name: Build Windows or Linux CLI
         if: matrix.platform != 'macos'
         env:
@@ -143,8 +134,8 @@ jobs:
         env:
           JIANDU_VERSION: ${{ needs.validate.outputs.version }}
         run: |
-          python3 scripts/package_plugin.py --version "$JIANDU_VERSION" assemble --artifacts target/plugin-artifacts --output target/plugin-release
-          python3 scripts/package_plugin.py --version "$JIANDU_VERSION" verify --directory target/plugin-release
+          python3 scripts/package_plugin.py --version "$JIANDU_VERSION" assemble --desktop --artifacts target/plugin-artifacts --output target/plugin-release
+          python3 scripts/package_plugin.py --version "$JIANDU_VERSION" verify --desktop --directory target/plugin-release
       - name: Require the anchored publisher key and sign the exact candidate
         env:
           JIANDU_PLUGIN_SIGNING_KEY: ${{ secrets.JIANDU_PLUGIN_SIGNING_KEY }}
@@ -193,7 +184,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           JIANDU_VERSION: ${{ needs.validate.outputs.version }}
         run: |
-          python3 scripts/package_plugin.py --version "$JIANDU_VERSION" verify --directory target/plugin-release
+          python3 scripts/package_plugin.py --version "$JIANDU_VERSION" verify --desktop --directory target/plugin-release
           python3 scripts/sign_plugin.py --version "$JIANDU_VERSION" --directory target/plugin-release --public-key-file plugin/signing-key.pub
           python3 - <<'PY'
           import os, urllib.error, urllib.request

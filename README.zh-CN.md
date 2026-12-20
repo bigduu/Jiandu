@@ -57,6 +57,27 @@ python3 scripts/multilingual_recall.py --binary target/release/jiandu --output b
 
 ## 安装
 
+### macOS 桌面应用 Jiandu.app
+
+macOS 11 及以上版本可从提供桌面应用的发布页下载通用版 `development-app.dmg` 或
+`development-app.zip`。请先用对应的 `.sha256` 文件核对下载，再把 **Jiandu.app**
+拖入「应用程序」并从那里打开。开发构建使用 ad-hoc 签名，未经 Apple 公证，Gatekeeper 可能拦截下载的应用。
+
+应用内置只读记忆控制台。关闭窗口时，专用的本地回环服务也会退出。默认目录为 `~/.jiandu`。
+如需查看 Bamboo 使用的记忆，在「记忆 → 选择记忆目录…」中选择 Bamboo 的 Jiandu MCP
+配置里 `--data-dir` 指向的目录。应用不会自动导入或迁移数据。
+「记忆 → 复制 MCP 配置」可复制当前目录和应用内置的 `Contents/Helpers/jiandu` 绝对路径。
+其他 MCP 客户端可在窗口关闭时调用它。移动应用或更换目录后请重新复制配置。
+
+本地构建需要 Xcode、Python 3.12 和 Rust 1.95 或以上版本。
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+python3 -B scripts/package_desktop.py --output target/desktop
+```
+
+### 命令行
+
 可以下载 macOS 通用版、Windows x64 或 Linux x64 的预编译压缩包。解压前用发布附带的 `SHA256SUMS`
 核对 SHA-256。 [GitHub Releases](https://github.com/bigduu/Jiandu/releases/latest)
 

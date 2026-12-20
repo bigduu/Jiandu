@@ -20,4 +20,4 @@ pub use server::{
     MEMORY_SERVER_INSTRUCTIONS, MEMORY_TOOL_DESCRIPTION, MEMORY_TOOL_NAME, MemoryServer,
     memory_tool, serve_stdio,
 };
-pub use ui::serve_ui;
+pub use ui::{serve_desktop, serve_ui};

@@ -64,6 +64,32 @@ python3 scripts/multilingual_recall.py --binary target/release/jiandu --output b
 
 ## Install
 
+### Jiandu.app for macOS
+
+On macOS 11 or newer, use the universal `development-app.dmg` or
+`development-app.zip` on releases that include it. Verify its SHA-256 against
+the matching sidecar. Drag **Jiandu.app** to Applications and open it there.
+These development builds are ad-hoc signed and have no Apple notarization.
+Gatekeeper may block downloaded builds.
+
+The app opens a read-only WebKit console with a private loopback session.
+Closing the window ends the session. **记忆 → 选择记忆目录…** selects an
+existing store. Use the exact `--data-dir` from Bamboo’s Jiandu MCP configuration
+to browse the same memory. The default is `~/.jiandu`. No import or migration
+runs. **记忆 → 复制 MCP 配置** copies the current folder and the absolute
+path of the bundled `Contents/Helpers/jiandu` executable. Other MCP clients can
+launch it with the window closed. Copy the configuration again after moving
+the app or switching folders.
+
+Build locally with Xcode, Python 3.12 and Rust 1.95 or newer.
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+python3 -B scripts/package_desktop.py --output target/desktop
+```
+
+### Command line
+
 Download a prebuilt archive for macOS universal, Windows x64, or Linux x64.
 Verify its SHA-256 against the accompanying `SHA256SUMS` before extracting it.
 [GitHub releases](https://github.com/bigduu/Jiandu/releases/latest)

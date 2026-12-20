@@ -24,11 +24,46 @@ use tokio::net::TcpListener;
 struct Console {
     store: MemoryStore,
     authority: String,
+    desktop_cookie: Option<String>,
 }
 
 /// Serve the canonical data root on IPv4 loopback until Ctrl-C. Port zero lets
 /// the OS select a free port. Startup and every endpoint leave the store intact.
 pub async fn serve_ui(data_dir: PathBuf, port: u16) -> io::Result<()> {
+    serve(data_dir, port, None, async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
+}
+
+/// The app supplies a fresh UUID over its private pipe. Losing the parent
+/// closes that pipe even if the app crashes, ending the listener immediately.
+pub async fn serve_desktop(data_dir: PathBuf) -> io::Result<()> {
+    use std::io::Read;
+
+    let mut key = [0; 32];
+    io::stdin().read_exact(&mut key)?;
+    if !key.iter().all(u8::is_ascii_hexdigit) {
+        return Err(invalid("Expected desktop session key"));
+    }
+    let cookie = format!("jiandu={}", String::from_utf8_lossy(&key));
+    let (closed, quit) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = io::stdin().read(&mut [0]);
+        let _ = closed.send(());
+    });
+    tokio::select! {
+        result = serve(data_dir, 0, Some(cookie), std::future::pending()) => result,
+        _ = quit => Ok(()),
+    }
+}
+
+async fn serve(
+    data_dir: PathBuf,
+    port: u16,
+    desktop_cookie: Option<String>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
     let authority = listener.local_addr()?.to_string();
     let data_dir = if data_dir.is_absolute() {
@@ -39,6 +74,7 @@ pub async fn serve_ui(data_dir: PathBuf, port: u16) -> io::Result<()> {
     let state = Console {
         store: MemoryStore::new(data_dir),
         authority,
+        desktop_cookie,
     };
     let app = Router::new()
         .route("/", get(|| async { Html(include_str!("ui/index.html")) }))
@@ -72,9 +108,7 @@ pub async fn serve_ui(data_dir: PathBuf, port: u16) -> io::Result<()> {
     println!("Jiandu console: http://{}/", state.authority);
     io::stdout().flush()?;
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        .with_graceful_shutdown(shutdown)
         .await
 }
 
@@ -92,7 +126,11 @@ async fn local_request(State(state): State<Console>, request: Request, next: Nex
             .get("sec-fetch-site")
             .is_some_and(|value| value != "same-origin" && value != "none");
     let api = request.uri().path().starts_with("/api/");
-    let mut response = if foreign
+    let unauthorized = state.desktop_cookie.as_deref().is_some_and(|cookie| {
+        headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) != Some(cookie)
+    });
+    let mut response = if unauthorized
+        || foreign
         || (api
             && headers
                 .get("x-jiandu-console")

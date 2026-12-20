@@ -15,6 +15,7 @@ enum AppCommand {
     Serve(ServeConfig),
     ImportBamboo(ImportConfig),
     Ui(UiConfig),
+    Desktop(PathBuf),
 }
 
 struct ServeConfig {
@@ -57,6 +58,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }
+        AppCommand::Desktop(root) => {
+            jiandu_mcp::serve_desktop(root).await?;
+            Ok(())
+        }
         AppCommand::Ui(config) => {
             serve_ui(config.data_dir, config.port).await?;
             Ok(())
@@ -67,17 +72,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 fn parse_args(arguments: impl IntoIterator<Item = String>) -> io::Result<AppCommand> {
     let mut arguments = arguments.into_iter();
     match arguments.next() {
-        Some(command) if command == "host-v1" => {
+        Some(command) if command == "host-v1" || command == "desktop-ui" => {
             if arguments.next().as_deref() != Some("--data-dir") {
-                return Err(invalid_input("host-v1 requires --data-dir PATH"));
+                return Err(invalid_input(format!("{command} requires --data-dir PATH")));
             }
             let root = required_path(arguments.next(), "--data-dir")?;
             if !root.is_absolute() || arguments.next().is_some() {
-                return Err(invalid_input(
-                    "host-v1 requires one absolute data directory",
-                ));
+                return Err(invalid_input(format!(
+                    "{command} requires one absolute data directory"
+                )));
             }
-            Ok(AppCommand::Host(root))
+            if command == "desktop-ui" {
+                Ok(AppCommand::Desktop(root))
+            } else {
+                Ok(AppCommand::Host(root))
+            }
         }
         Some(command) if command == "passages" => {
             if arguments.next().is_some() {
