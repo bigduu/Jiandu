@@ -79,11 +79,11 @@ python3 -B scripts/package_desktop.py --output target/desktop
 ### 命令行
 
 使用 Node.js 18 或更新版本即可全局安装独立 CLI。以后用 `npm update -g @bigduu/jiandu` 更新。
-用 `npm ls` 查看已安装的包版本，再用 `jiandu --help` 确认程序能启动。
+用 `jiandu --version` 或 `jiandu -V` 查看版本。命令输出版本号后立即退出，不会打开记忆库。
 
 ```sh
 npm install --global @bigduu/jiandu@latest
-npm ls --global --depth=0 @bigduu/jiandu
+jiandu --version
 jiandu --help
 ```
 
@@ -181,6 +181,7 @@ agent 里问*“我们什么时候发版？”*。全新的数据目录第一次
 
 | 途径 | 可用的功能 |
 | --- | --- |
+| `0.10.2` | 支持 `jiandu --version` 和 `jiandu -V`，macOS 发布包新增独立的 Jiandu.app。 |
 | `0.10.1` | 对插件发布信息签名，Bamboo 可独立验证 npm 更新。 |
 | `0.10.0` | 宿主可通过 `jiandu passages` 按词元预算筛选原文片段并去重。 |
 | `0.9.0` | 签名插件的 `jiandu passages` 支持按需调用 Bamboo 共享的 MiniLM 编码器进行中英双语检索。不可用时回退到词法检索。模型文件单独安装。 |
@@ -536,7 +537,7 @@ Bamboo 可以直接使用 `jiandu-memory`，并在组装动态上下文时优化
 
 ```sh
 gh workflow run publish-cli-npm.yml --repo bigduu/Jiandu --ref main \
-  -f version=0.10.1 -f operation=verify
+  -f version=0.10.2 -f operation=verify
 ```
 
 首次配置时，将 GitHub 环境 `npm-cli` 限制为仅允许 `main` 分支。如 npm 上还没有这个包，

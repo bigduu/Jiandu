@@ -91,12 +91,12 @@ python3 -B scripts/package_desktop.py --output target/desktop
 ### Command line
 
 With Node.js 18 or newer, install the standalone CLI globally. Use
-`npm update -g @bigduu/jiandu` for later updates. Check the installed package
-version with `npm ls` and confirm the executable starts with `jiandu --help`.
+`npm update -g @bigduu/jiandu` for later updates. Check the CLI version with
+`jiandu --version` or `jiandu -V`. Both print the version and exit without opening a memory store.
 
 ```sh
 npm install --global @bigduu/jiandu@latest
-npm ls --global --depth=0 @bigduu/jiandu
+jiandu --version
 jiandu --help
 ```
 
@@ -206,6 +206,7 @@ index; the agent should run `rebuild` for that scope and query again.
 
 | Path | Available workflow |
 | --- | --- |
+| `0.10.2` | Print the CLI version with `--version` or `-V`. The macOS release also includes the standalone Jiandu.app. |
 | `0.10.1` | Signs plugin release metadata so Bamboo can verify npm updates independently. |
 | `0.10.0` | Hosts can use `jiandu passages` to select and deduplicate source excerpts within a token budget. |
 | `0.9.0` | The signed plugin includes opt-in bilingual `jiandu passages` retrieval through Bamboo’s shared MiniLM encoder, with lexical fallback. Model files are installed separately. |
@@ -633,7 +634,7 @@ Change `verify` to `publish` to publish that release.
 
 ```sh
 gh workflow run publish-cli-npm.yml --repo bigduu/Jiandu --ref main \
-  -f version=0.10.1 -f operation=verify
+  -f version=0.10.2 -f operation=verify
 ```
 
 For first-time setup, restrict the GitHub environment `npm-cli` to `main`.
