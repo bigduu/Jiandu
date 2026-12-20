@@ -80,3 +80,24 @@ jobs:
         run: cargo test --workspace --all-features --locked
       - name: Verify optional plugin packaging contracts
         run: python -B -m unittest discover -s scripts -p 'test_*.py'
+
+  desktop:
+    name: Jiandu.app universal macOS desktop
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Package and exercise the app in an isolated store
+        run: python3 -B scripts/package_desktop.py --output target/desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jiandu-macOS
+          path: target/desktop/*
+          if-no-files-found: error
+          retention-days: 7

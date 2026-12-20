@@ -3,6 +3,8 @@
 import base64
 import io
 import json
+import plistlib
+import zipfile
 import subprocess
 import tarfile
 import tempfile
@@ -56,6 +58,33 @@ class PluginPackageTests(unittest.TestCase):
         (self.output / "SHA256SUMS").write_text("".join(
             "{}  {}\n".format(producer.sha256((self.output / name).read_bytes()), name)
             for name in names), encoding="utf-8")
+
+    def test_desktop_release_verifies_identity_sidecars_and_exact_helper(self):
+        self.candidate()
+        with self.assertRaisesRegex(ValueError, "missing desktop"):
+            producer.assemble(self.artifacts, self.output, self.version, desktop=True)
+        archive, image = [self.artifacts / name for name in producer.desktop_names(self.version)]
+        image.write_bytes(b"fixture disk image")
+        for binary in [self.binary.read_bytes(), b"different CLI"]:
+            with zipfile.ZipFile(archive, "w") as app:
+                app.writestr("Jiandu.app/Contents/Info.plist", plistlib.dumps(dict(
+                    CFBundleIdentifier="io.github.bigduu.Jiandu", CFBundleExecutable="Jiandu",
+                    CFBundleShortVersionString=self.version)))
+                app.writestr("Jiandu.app/Contents/Helpers/jiandu", binary)
+                app.writestr("Jiandu.app/Contents/MacOS/Jiandu", b"launcher")
+            for file in [archive, image]:
+                (self.artifacts / (file.name + ".sha256")).write_bytes(
+                    f"{producer.sha256(file.read_bytes())}  {file.name}\n".encode())
+            producer.assemble(self.artifacts, self.output, self.version, desktop=True)
+            if binary != self.binary.read_bytes():
+                with self.assertRaisesRegex(ValueError, "desktop identity"):
+                    producer.verify_release(self.output, self.version)
+                continue
+            producer.verify_release(self.output, self.version, desktop=True)
+            (self.output / image.name).write_bytes(b"changed")
+            self.rewrite_checksums()
+            with self.assertRaisesRegex(ValueError, "desktop checksum"):
+                producer.verify_release(self.output, self.version)
 
     def test_all_platform_archives_are_deterministic_with_one_root_binary(self):
         for platform in producer.TARGETS:
