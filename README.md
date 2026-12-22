@@ -1,36 +1,85 @@
-<img align="right" src="assets/jiandu-icon.png" width="96" height="96" alt="Jiandu">
+<img align="right" src="assets/jiandu-icon.png" width="80" height="80" alt="">
 
 # Jiandu 简牍
 
-[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/jiandu/)
+[Install](#install) · [Connect your agents](#connect-your-agents) · [Console](#local-console) · [Benchmarks](#memory-benchmarks) · [简体中文](README.zh-CN.md)
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+**Save a project decision in Claude Code and recall it in Codex.** Jiandu is a local memory server for MCP clients, including Cursor and Claude Desktop. They can share project knowledge while keeping their session notes separate.
 
-**One shared memory for all your coding agents.** Claude Code, Codex, Cursor
-and Claude Desktop can read and write the same local memory store, so a
-decision recorded in one tool can be recalled in the next. The default MCP recall uses deterministic BM25
-search with CJK support over local files and requires no model or vector database.
+![Illustration of Claude Code saving a Friday release rule and Codex retrieving it from the same project.](docs/demos/project-memory-en.svg)
 
-[Memory benchmarks](#memory-benchmarks) · [Releases](https://github.com/bigduu/Jiandu/releases/latest) · Part of [Bodhi](https://github.com/bigduu/Zenith) · [Bodhi desktop app](https://github.com/bigduu/Bodhi-AI/releases/latest) · [MIT](LICENSE)
+*Illustrated example. Both agents use the same local folder and project ID.*
 
-- **Four scopes.** Session holds workstream continuity, Section holds shared
-  facts within one project section, Project holds project-wide decisions, and
-  Global holds knowledge useful across projects.
-- **One MCP tool, 23 actions:** query, get, write, merge, revisions, rebuild, Dream
-  orientation snapshots and more, behind a single `memory` tool.
-- **Your data stays in plain files:** choose one data directory. Default
-  memory operations run locally without calling any model or remote service.
-- **Local console and per-call identity.** `jiandu ui` browses memory, and
-  hosts can authorize Project, Section, and Session identity on each MCP call.
+Jiandu stores plain files. Its default search uses BM25 with Chinese, Japanese and Korean text support. It runs locally without a model or vector database.
 
-<p align="center"><img src="docs/demos/memory-console.gif" alt="Jiandu searches a demo project for a release checklist and opens the saved memory." width="720"></p>
+## Install
 
-[Static image](docs/demos/memory-console.png) · [MCP seed script](docs/demos/seed-memory-demo.py) · [Browser recording script](docs/demos/record-console.cjs)
+With Node.js 18+ on macOS (Apple Silicon or Intel), Windows x64 or Linux x64 (glibc 2.35+), run the following commands.
 
-Real Linux Chromium capture of the read-only console (ships in **v0.3.0**). The
-clearly labelled demo memory was written through actual stdio MCP before
-recording. The browser searches and opens it; it does not write memory or run a
-model. No personal memory store was used.
+```sh
+npm install --global @bigduu/jiandu@latest
+jiandu --version
+```
+
+The launcher downloads and verifies the matching [release archive](https://github.com/bigduu/Jiandu/releases/latest). Installing the CLI leaves your agents' settings unchanged.
+
+## Connect your agents
+
+Give both clients the **same absolute data directory and project ID** and a **different session ID**. Replace the example paths with your actual paths. On macOS or Linux, `which jiandu` prints the executable path.
+
+<details>
+<summary>Claude Code · Codex · Cursor · Claude Desktop</summary>
+
+**Claude Code:**
+
+```sh
+claude mcp add --scope user jiandu -- /opt/homebrew/bin/jiandu \
+  --data-dir "$HOME/.jiandu" --project-id my-app --session-id claude-code
+```
+
+**Codex** (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.jiandu]
+command = "/opt/homebrew/bin/jiandu"
+args = ["--data-dir", "/Users/you/.jiandu", "--project-id", "my-app", "--session-id", "codex"]
+```
+
+**Cursor** (`~/.cursor/mcp.json`) / **Claude Desktop** (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "jiandu": {
+      "command": "/opt/homebrew/bin/jiandu",
+      "args": ["--data-dir", "/Users/you/.jiandu", "--project-id", "my-app", "--session-id", "cursor"]
+    }
+  }
+}
+```
+
+With generic MCP clients, one process serves one Project. Without `--project-id`, generic MCP clients can
+use only Global memory: Project actions fail on purpose rather than guessing.
+For several projects, add one server entry per project, or give each project its
+own `.cursor/mcp.json` / `claude mcp add --scope project` entry.
+
+</details>
+
+Try this in a test project after connecting both clients.
+
+1. In Claude Code, ask “Use Jiandu to remember in project memory that we deploy on Fridays only.”
+2. Open a new chat in Codex. Ask “Search Jiandu's project memory for our deployment schedule. When do we deploy?”
+3. Check that the retrieved entry says **Fridays only**. If Jiandu reports a missing lexical index, run `rebuild` through the same authorized MCP scope and repeat the query.
+
+## Local console
+
+Run `jiandu ui --data-dir /absolute/path/to/.jiandu` with the folder you configured above. Open the loopback URL printed in the terminal.
+
+![Search four project notes for “release”, open “Release window” and confirm that releases happen on Fridays only.](docs/demos/memory-console-en.gif)
+
+Recorded in Jiandu 0.10.2’s read-only console. Four sample notes were saved over MCP in a temporary store. The console controls are in Chinese, with English notes and captions for this walkthrough.
+
+[Still image](docs/demos/memory-console-en.png) · [Seed the demo](docs/demos/seed-memory-demo.py) · [Recording script](docs/demos/record-console.cjs)
 
 ## Memory benchmarks
 
@@ -62,7 +111,10 @@ python3 scripts/multilingual_recall.py --binary target/release/jiandu --output b
 
 </details>
 
-## Install
+## Reference
+
+<details>
+<summary>Jiandu.app, alternative installs and the Bodhi connector</summary>
 
 ### Jiandu.app for macOS
 
@@ -160,53 +212,10 @@ and catalog activation before they are available in Bodhi; no new downloadable
 version is implied by this source change. Uninstalling the connector preserves
 the canonical `~/.jiandu` data root.
 
-## Connect your agents
+</details>
 
-To share Project memory, start every client with the **same `--data-dir`** and
-the **same `--project-id`**. Give each client its own `--session-id` (optional
-default from v0.3.0; still recommended so Session memory stays separate). IDs may contain letters,
-digits, `-` and `_`. Replace `/Users/you` with your home directory; JSON and
-TOML do not expand `~`. The command below is the installed `jiandu` binary.
-To run without a global install, use `npx` and put `-y` and `@bigduu/jiandu` ahead of the same flags
-(see [Install](#install)).
-
-**Claude Code:**
-
-```sh
-claude mcp add --scope user jiandu -- /opt/homebrew/bin/jiandu \
-  --data-dir "$HOME/.jiandu" --project-id my-app --session-id claude-code
-```
-
-**Codex** (`~/.codex/config.toml`):
-
-```toml
-[mcp_servers.jiandu]
-command = "/opt/homebrew/bin/jiandu"
-args = ["--data-dir", "/Users/you/.jiandu", "--project-id", "my-app", "--session-id", "codex"]
-```
-
-**Cursor** (`~/.cursor/mcp.json`) / **Claude Desktop** (`claude_desktop_config.json`):
-
-```json
-{
-  "mcpServers": {
-    "jiandu": {
-      "command": "/opt/homebrew/bin/jiandu",
-      "args": ["--data-dir", "/Users/you/.jiandu", "--project-id", "my-app", "--session-id", "cursor"]
-    }
-  }
-}
-```
-
-With generic MCP clients, one process serves one Project. Without `--project-id`, generic MCP clients can
-use only Global memory: Project actions fail on purpose rather than guessing.
-For several projects, add one server entry per project, or give each project its
-own `.cursor/mcp.json` / `claude mcp add --scope project` entry.
-
-Try: in one agent, *"Remember in project memory that we deploy on Fridays
-only."* Then, in another agent connected to the same project: *"When do we
-deploy?"* On a new data directory the first query reports a missing lexical
-index; the agent should run `rebuild` for that scope and query again.
+<details>
+<summary>Release history and components</summary>
 
 ## Choose a version
 
@@ -239,129 +248,10 @@ memory and every MCP client must use that same Jiandu-owned root after cutover;
   Its `action` argument selects one of 23 memory operations.
   The same binary also serves the local read-only browser console.
 
-## Caller-provided search terms
+</details>
 
-A host can add translations or aliases to one MCP `memory` call. Project access
-still requires the host's authorized project context.
-
-```json
-{"action":"query","scope":"project","query":"极光","aliases":["aurora","polar lights"]}
-```
-
-Jiandu searches the original and additional terms together in one lexical
-ranking. A hit can match either. Jiandu does not translate queries or save the
-aliases to memory. Omit `aliases` or send `[]` for the original behavior.
-Supply up to eight nonblank strings with a nonblank query. The combined text,
-including one space per alias, is limited to 512 Unicode characters.
-Repeat the same terms when paging through results.
-
-## Optional bilingual passage search
-
-Build with `cargo build --release --locked --features local-semantic --bin jiandu`.
-This adds opt-in semantic ranking to `jiandu passages`. MCP and `host-v1` keep
-their existing protocols and search behavior.
-
-Install Nova’s 66,888,698-byte Chinese and English pack in
-`~/.bamboo/models/minilm-zh-en-v1/` on the Bamboo host. For a single encoder
-shared with Nova, launch Bamboo and trusted clients with the same fresh
-`BAMBOO_MINILM_KEY` (32 random bytes as 64 hex digits). Keep it out of logs and
-arguments. Set `BAMBOO_MINILM_PORT` to override the default loopback port 9562.
-Only send content that Bamboo is authorized to process. Jiandu sends prefixes
-of query and step text in batches of up to eight, keeping ranking in Jiandu.
-
-Send both lines to one `jiandu passages` process.
-
-```jsonl
-{"action":"replace","semantic":true,"sources":[{"id":"trip","steps":[{"text":"The train leaves the railway station at noon."}]}]}
-{"action":"query","query":"火车什么时候离开车站？","limit":3,"chars":300,"distinct_sources":true}
-```
-
-A replacement discards prior evidence and requires a fresh opt-in. On missing
-features, incompatible packs or failed indexing the response reports
-`"semantic":false` and BM25 remains available. A failed query embedding also
-falls back to BM25. Either session variable disables standalone loading, even
-when invalid. Without both variables the standalone encoder verifies the
-same pack in the client’s home. Only when its directory is absent will it try
-the original verified multilingual pack in `~/.bamboo/models/minilm/`.
-
-Each nonempty step contributes a vector from its title and first chunk, up to
-64 tokens. Later chunks remain lexically searchable. Use
-`"fixed_lexical_weight":true` alongside `"semantic":true` to keep full BM25
-weight even for sparse lexical overlap. Each query returns at most 20 excerpts
-of up to 2,048 characters. Similarity alone cannot resolve negation.
-
-Rust callers can share an `Arc<MiniLm>` from `MiniLm::shared()` across
-`PassageIndex::enable_semantic` calls. Run blocking work outside async workers.
-`MemoryStore::semantic_snapshot` reads active titles and summaries from a
-single scope’s existing index. Rebuild snapshots after changes to access or
-content and check authorization before returning hits.
-
-## Compact context for a host model
-
-The signed plugin includes the optional `compact` action. For a source build enable
-`local-semantic`. Set `JIANDU_CONTEXT_TOKENIZER` to a trusted local tokenizer JSON
-for the answering model. Send these two lines to the same `jiandu passages` process.
-
-```jsonl
-{"action":"replace","sources":[{"id":"local","steps":[{"title":"Booking","text":"Requested Cedar."},{"title":"Booking","text":"Confirmed Maple."}]}]}
-{"action":"compact","query":"Which booking was confirmed?","budget":940}
-```
-
-Jiandu considers nearby steps, removes identical excerpts with the same indexed
-title and restores source order. Repeated events may collapse. Use original
-records for exact counts. The result contains `text`, `tokens` and `spans` with
-source IDs, zero-based steps and half-open UTF-8 byte ranges in the original step.
-Only send authorized content and treat excerpts as untrusted input.
-
-The budget (1–1,000) covers rendered evidence including headings and separators.
-Reserve room for the host prompt separately. Results can be empty. No LLM call
-or model download is required. Missing or invalid tokenizer configuration ends
-the stream. Rust hosts can supply a local counter to `PassageIndex::compact`
-without enabling semantic search.
-
-## Learning from experience
-
-Version 0.6.0 adds `reflect` and `lessons`. Upgrade all writers sharing a store
-before enabling learning. Older writers can discard learning metadata on edits.
-Use an isolated data directory when testing with mixed versions.
-
-Keep work in progress in Session notes. Use these two requests with a host
-Session and Project identity to propose a lesson and to recall verified guidance.
-
-```json
-{"action":"reflect","scope":"project","kind":"procedure","title":"Release checks","content":"Verify the downloaded artifact.","triggers":["npm release","发布"]}
-```
-
-```json
-{"action":"lessons","scope":"project","query":"npm release"}
-```
-
-Each scope holds up to 128 proposals outside normal search and Dream. They expire
-after seven days. Repeating the same proposal in a Session counts once. Hosts can
-supply evidence via Rust `record_feedback` or the local CLI. Supply a unique
-event ID for each real outcome and reuse it on retries. MCP tool arguments
-cannot supply evidence.
-
-```sh
-jiandu learning pending --data-dir "$ROOT" --scope project --project-id app
-jiandu learning verified --data-dir "$ROOT" --scope project --project-id app --id "$ID" --event build-1
-jiandu learning verified --data-dir "$ROOT" --scope project --project-id app --id "$ID" --event build-2
-jiandu learning maintain --data-dir "$ROOT" --scope project --project-id app
-```
-
-- Explicit `confirmed` promotes a proposal. Facts, decisions, procedures and lessons also qualify when successful checks exceed failures by at least two. Preferences and constraints always require confirmation.
-- `failed` suspends guidance. `corrected` withdraws it. Reconfirm withdrawn or archived lessons explicitly. Submit replacement content separately.
-- `lessons` ranks triggers with BM25, checks the current topic, status and retention, and returns up to three results. Reads never reinforce a claim. Use `query` to inspect historical records. A trigger must match in full before it can occupy a candidate slot. Provide separate alternatives for different phrasings.
-- Initial half-lives are 14 days for facts, 90 for decisions and 180 for procedures and lessons. Further verification can extend them to 720 days. Failure shortens them. Preferences and constraints do not decay with age.
-- Activation stops at two half-lives. Run `maintain` to clear expired proposals, mark stale lessons and archive after four half-lives. Supply both Project and Section IDs for Section maintenance.
-- Use `learning forget` with the exact scope and ID only for intentional erasure. It removes that proposal or topic, revisions and derived index entries, and drops the scope's Dream snapshot. This leaves original conversations, other topics and external backups untouched.
-- Existing `write` remains available for confirmed durable facts. Ordinary topics never qualify for proactive lesson recall.
-
-Long topics keep one result slot per topic. The derived index includes terms
-from the full body even when the short summary and frontmatter hints omit them.
-Run `rebuild` for each existing scope to gain coverage immediately. Older
-indexes remain readable. The derived index uses compact JSON with space-separated
-supplemental terms. Disk usage varies with vocabulary size. Use `get` to read the original body.
+<details>
+<summary>Memory scopes and host configuration</summary>
 
 ## Memory scopes
 
@@ -501,7 +391,139 @@ See [context resolution](crates/jiandu-mcp/src/context.rs) and
 same data directory and Project identity. Query before writing, keep durable
 items concise, and never edit Jiandu's data files directly.
 
-## Local console
+</details>
+
+<details>
+<summary>Search terms, bilingual retrieval and learning from experience</summary>
+
+## Caller-provided search terms
+
+A host can add translations or aliases to one MCP `memory` call. Project access
+still requires the host's authorized project context.
+
+```json
+{"action":"query","scope":"project","query":"极光","aliases":["aurora","polar lights"]}
+```
+
+Jiandu searches the original and additional terms together in one lexical
+ranking. A hit can match either. Jiandu does not translate queries or save the
+aliases to memory. Omit `aliases` or send `[]` for the original behavior.
+Supply up to eight nonblank strings with a nonblank query. The combined text,
+including one space per alias, is limited to 512 Unicode characters.
+Repeat the same terms when paging through results.
+
+## Optional bilingual passage search
+
+Build with `cargo build --release --locked --features local-semantic --bin jiandu`.
+This adds opt-in semantic ranking to `jiandu passages`. MCP and `host-v1` keep
+their existing protocols and search behavior.
+
+Install Nova’s 66,888,698-byte Chinese and English pack in
+`~/.bamboo/models/minilm-zh-en-v1/` on the Bamboo host. For a single encoder
+shared with Nova, launch Bamboo and trusted clients with the same fresh
+`BAMBOO_MINILM_KEY` (32 random bytes as 64 hex digits). Keep it out of logs and
+arguments. Set `BAMBOO_MINILM_PORT` to override the default loopback port 9562.
+Only send content that Bamboo is authorized to process. Jiandu sends prefixes
+of query and step text in batches of up to eight, keeping ranking in Jiandu.
+
+Send both lines to one `jiandu passages` process.
+
+```jsonl
+{"action":"replace","semantic":true,"sources":[{"id":"trip","steps":[{"text":"The train leaves the railway station at noon."}]}]}
+{"action":"query","query":"火车什么时候离开车站？","limit":3,"chars":300,"distinct_sources":true}
+```
+
+A replacement discards prior evidence and requires a fresh opt-in. On missing
+features, incompatible packs or failed indexing the response reports
+`"semantic":false` and BM25 remains available. A failed query embedding also
+falls back to BM25. Either session variable disables standalone loading, even
+when invalid. Without both variables the standalone encoder verifies the
+same pack in the client’s home. Only when its directory is absent will it try
+the original verified multilingual pack in `~/.bamboo/models/minilm/`.
+
+Each nonempty step contributes a vector from its title and first chunk, up to
+64 tokens. Later chunks remain lexically searchable. Use
+`"fixed_lexical_weight":true` alongside `"semantic":true` to keep full BM25
+weight even for sparse lexical overlap. Each query returns at most 20 excerpts
+of up to 2,048 characters. Similarity alone cannot resolve negation.
+
+Rust callers can share an `Arc<MiniLm>` from `MiniLm::shared()` across
+`PassageIndex::enable_semantic` calls. Run blocking work outside async workers.
+`MemoryStore::semantic_snapshot` reads active titles and summaries from a
+single scope’s existing index. Rebuild snapshots after changes to access or
+content and check authorization before returning hits.
+
+## Compact context for a host model
+
+The signed plugin includes the optional `compact` action. For a source build enable
+`local-semantic`. Set `JIANDU_CONTEXT_TOKENIZER` to a trusted local tokenizer JSON
+for the answering model. Send these two lines to the same `jiandu passages` process.
+
+```jsonl
+{"action":"replace","sources":[{"id":"local","steps":[{"title":"Booking","text":"Requested Cedar."},{"title":"Booking","text":"Confirmed Maple."}]}]}
+{"action":"compact","query":"Which booking was confirmed?","budget":940}
+```
+
+Jiandu considers nearby steps, removes identical excerpts with the same indexed
+title and restores source order. Repeated events may collapse. Use original
+records for exact counts. The result contains `text`, `tokens` and `spans` with
+source IDs, zero-based steps and half-open UTF-8 byte ranges in the original step.
+Only send authorized content and treat excerpts as untrusted input.
+
+The budget (1–1,000) covers rendered evidence including headings and separators.
+Reserve room for the host prompt separately. Results can be empty. No LLM call
+or model download is required. Missing or invalid tokenizer configuration ends
+the stream. Rust hosts can supply a local counter to `PassageIndex::compact`
+without enabling semantic search.
+
+## Learning from experience
+
+Version 0.6.0 adds `reflect` and `lessons`. Upgrade all writers sharing a store
+before enabling learning. Older writers can discard learning metadata on edits.
+Use an isolated data directory when testing with mixed versions.
+
+Keep work in progress in Session notes. Use these two requests with a host
+Session and Project identity to propose a lesson and to recall verified guidance.
+
+```json
+{"action":"reflect","scope":"project","kind":"procedure","title":"Release checks","content":"Verify the downloaded artifact.","triggers":["npm release","发布"]}
+```
+
+```json
+{"action":"lessons","scope":"project","query":"npm release"}
+```
+
+Each scope holds up to 128 proposals outside normal search and Dream. They expire
+after seven days. Repeating the same proposal in a Session counts once. Hosts can
+supply evidence via Rust `record_feedback` or the local CLI. Supply a unique
+event ID for each real outcome and reuse it on retries. MCP tool arguments
+cannot supply evidence.
+
+```sh
+jiandu learning pending --data-dir "$ROOT" --scope project --project-id app
+jiandu learning verified --data-dir "$ROOT" --scope project --project-id app --id "$ID" --event build-1
+jiandu learning verified --data-dir "$ROOT" --scope project --project-id app --id "$ID" --event build-2
+jiandu learning maintain --data-dir "$ROOT" --scope project --project-id app
+```
+
+- Explicit `confirmed` promotes a proposal. Facts, decisions, procedures and lessons also qualify when successful checks exceed failures by at least two. Preferences and constraints always require confirmation.
+- `failed` suspends guidance. `corrected` withdraws it. Reconfirm withdrawn or archived lessons explicitly. Submit replacement content separately.
+- `lessons` ranks triggers with BM25, checks the current topic, status and retention, and returns up to three results. Reads never reinforce a claim. Use `query` to inspect historical records. A trigger must match in full before it can occupy a candidate slot. Provide separate alternatives for different phrasings.
+- Initial half-lives are 14 days for facts, 90 for decisions and 180 for procedures and lessons. Further verification can extend them to 720 days. Failure shortens them. Preferences and constraints do not decay with age.
+- Activation stops at two half-lives. Run `maintain` to clear expired proposals, mark stale lessons and archive after four half-lives. Supply both Project and Section IDs for Section maintenance.
+- Use `learning forget` with the exact scope and ID only for intentional erasure. It removes that proposal or topic, revisions and derived index entries, and drops the scope's Dream snapshot. This leaves original conversations, other topics and external backups untouched.
+- Existing `write` remains available for confirmed durable facts. Ordinary topics never qualify for proactive lesson recall.
+
+Long topics keep one result slot per topic. The derived index includes terms
+from the full body even when the short summary and frontmatter hints omit them.
+Run `rebuild` for each existing scope to gain coverage immediately. Older
+indexes remain readable. The derived index uses compact JSON with space-separated
+supplemental terms. Disk usage varies with vocabulary size. Use `get` to read the original body.
+
+</details>
+
+<details>
+<summary>Console, revisions, skills and Dream snapshots</summary>
 
 ```shell
 jiandu ui
@@ -591,6 +613,11 @@ decisions, always use `query`/`get` and current tools; Dream is only a cheap fir
 orientation. Dream never selects or calls a model/provider and does not schedule
 Dream generation.
 
+</details>
+
+<details>
+<summary>Bamboo import and host integration</summary>
+
 ## One-time import from Bamboo
 
 Before Bamboo switches its native memory store to the Jiandu root, stop Bamboo
@@ -630,6 +657,11 @@ Bamboo responsibilities. Bamboo also owns Dream synthesis prompts, model choice,
 cadence, failure policy, and prompt placement; Jiandu only persists the resulting
 generation-stamped snapshot. Other agents use `jiandu-mcp` as shared memory
 without depending on Bamboo runtime types.
+
+</details>
+
+<details>
+<summary>CLI publishing, tests and benchmarks</summary>
 
 ## Publishing the standalone CLI
 
@@ -683,8 +715,6 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-targets --all-features --locked
 ```
 
-Jiandu is licensed under the [MIT License](LICENSE).
-
 ### Source coverage and confidence
 
 New durable writes omit `confidence` to mean unknown/unconfirmed. Model extraction,
@@ -701,3 +731,9 @@ and input membership because Jiandu does not own the host transcript. The existi
 claim citations, or proof of truth. An empty range means the mapping is unknown.
 Model-facing MCP arguments cannot provide source identity, ranges, confidence, or
 confirmation. Host metadata retains the existing Session/Project authority rules.
+
+</details>
+
+[MIT](LICENSE) · [Bodhi](https://github.com/bigduu/Bodhi-AI) · [Zenith](https://github.com/bigduu/Zenith)
+
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/jiandu/)

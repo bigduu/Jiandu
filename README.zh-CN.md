@@ -1,29 +1,84 @@
-<img align="right" src="assets/jiandu-icon.png" width="96" height="96" alt="简牍">
+<img align="right" src="assets/jiandu-icon.png" width="80" height="80" alt="">
 
 # 简牍 Jiandu
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+[安装](#安装) · [接入助手](#接入你的-agent) · [控制台](#本地控制台) · [评测](#记忆检索评测) · [English](README.md)
 
-**给你所有的编程 agent 一份共享记忆。** Claude Code、Codex、Cursor 和 Claude Desktop
-可以读写同一份本地记忆，在一个工具里记下的决定，换到另一个工具也能查到。默认 MCP 检索直接对本地文件
-做确定性的 BM25 检索，支持中文分词，无需模型或向量数据库。
+**在 Claude Code 里记下项目决定，换到 Codex 也能查到。** 简牍是一款本地 MCP 记忆服务，也支持 Cursor 和 Claude Desktop。多个助手可以共享项目知识，各自保留独立的会话笔记。
 
-[记忆检索评测](#记忆检索评测) · [下载](https://github.com/bigduu/Jiandu/releases/latest) · [Bodhi](https://github.com/bigduu/Zenith) 组件之一 · [Bodhi 桌面版](https://github.com/bigduu/Bodhi-AI/releases/latest) · [MIT 开源](LICENSE)
+![流程示意。Claude Code 记下周五发布的约定，Codex 从同一项目中查到这条记忆。](docs/demos/project-memory-zh.svg)
 
-- **四个记忆范围。** 会话保留工作进度，分区保存项目内同一分区共享的事实，项目保存项目级决定，
-  全局保存跨项目适用的知识。
-- **一个 MCP 工具、23 种操作**：查询、读取、写入、合并、修订历史、重建索引、Dream 概览快照等，都通过
-  同一个 `memory` 工具完成。
-- **数据就是普通文件**：存放在你指定的一个数据目录里；默认记忆操作无需调用模型或远程服务。
-- **本地控制台和逐次调用身份。** `jiandu ui` 可浏览记忆，宿主可在每次 MCP 调用时授权项目、分区和会话身份。
+*示例中，两个助手使用同一个本地目录和项目 ID。*
 
-<p align="center"><img src="docs/demos/memory-console.gif" alt="简牍在演示项目中搜索发布清单并打开保存的记忆。" width="720"></p>
+简牍把记忆保存在本地文件中。默认使用 BM25 检索，支持中日韩文本，无需模型或向量数据库。
 
-[静态图片](docs/demos/memory-console.png) · [MCP 示例数据脚本](docs/demos/seed-memory-demo.py) · [浏览器录制脚本](docs/demos/record-console.cjs)
+## 安装
 
-这是在 Linux Chromium 中真实录制的只读控制台（**v0.3.0** 已包含）。录制前通过真实的
-stdio MCP 写入了一条明确标注的演示记忆。浏览器只是搜索并打开它，不写入记忆，也不运行模型。
-没有使用任何个人记忆数据。
+使用 Node.js 18 及以上版本，支持 macOS（Apple Silicon 或 Intel）、Windows x64 和 Linux x64（glibc 2.35 及以上）。
+
+```sh
+npm install --global @bigduu/jiandu@latest
+jiandu --version
+```
+
+启动器会下载并校验对应的[发布包](https://github.com/bigduu/Jiandu/releases/latest)。安装命令行工具后，还需要在助手里配置 MCP。
+
+## 接入你的 agent
+
+让两个客户端使用**相同的数据目录绝对路径和项目 ID**，再分别设置**不同的会话 ID**。请把示例路径换成你电脑上的实际路径。在 macOS 或 Linux 上，可以用 `which jiandu` 查看程序路径。
+
+<details>
+<summary>Claude Code · Codex · Cursor · Claude Desktop</summary>
+
+**Claude Code：**
+
+```sh
+claude mcp add --scope user jiandu -- /opt/homebrew/bin/jiandu \
+  --data-dir "$HOME/.jiandu" --project-id my-app --session-id claude-code
+```
+
+**Codex**（`~/.codex/config.toml`）：
+
+```toml
+[mcp_servers.jiandu]
+command = "/opt/homebrew/bin/jiandu"
+args = ["--data-dir", "/Users/you/.jiandu", "--project-id", "my-app", "--session-id", "codex"]
+```
+
+**Cursor**（`~/.cursor/mcp.json`）/ **Claude Desktop**（`claude_desktop_config.json`）：
+
+```json
+{
+  "mcpServers": {
+    "jiandu": {
+      "command": "/opt/homebrew/bin/jiandu",
+      "args": ["--data-dir", "/Users/you/.jiandu", "--project-id", "my-app", "--session-id", "cursor"]
+    }
+  }
+}
+```
+
+对于通用 MCP 客户端，一个进程只服务一个项目。不加 `--project-id` 时，通用 MCP 客户端只能使用
+全局记忆：项目相关操作会直接报错，而不是去猜项目。有多个项目时，每个项目加一条服务配置，或者给
+每个项目单独写 `.cursor/mcp.json` / 用 `claude mcp add --scope project` 添加。
+
+</details>
+
+在测试项目中连接两个客户端，试一次跨助手检索。
+
+1. 在 Claude Code 里说「用简牍的项目记忆记下，我们只在周五发布。」
+2. 在 Codex 新建会话，问「查一下简牍里的项目记忆，我们什么时候发布？」
+3. 核对读到的记录是否写着**只在周五发布**。如果简牍提示缺少词法索引，再通过 MCP 对同一授权范围执行 `rebuild` 并重新查询。
+
+## 本地控制台
+
+将路径换成上面配置的数据目录，运行 `jiandu ui --data-dir /absolute/path/to/.jiandu`，打开终端显示的本机地址。
+
+![在四条项目记忆中搜索「发布」，打开「发布窗口」，核实只在周五发布的约定。](docs/demos/memory-console-zh.gif)
+
+这是简牍 0.10.2 只读控制台的实录。先通过 MCP 在独立目录中写入四条示例记忆，再到控制台搜索和核对原文。顶部字幕说明每一步。
+
+[静态图](docs/demos/memory-console-zh.png) · [准备示例数据](docs/demos/seed-memory-demo.py) · [录制脚本](docs/demos/record-console.cjs)
 
 ## 记忆检索评测
 
@@ -55,7 +110,10 @@ python3 scripts/multilingual_recall.py --binary target/release/jiandu --output b
 
 </details>
 
-## 安装
+## 参考手册
+
+<details>
+<summary>Jiandu.app、其他安装方式和 Bodhi 连接器</summary>
 
 ### macOS 桌面应用 Jiandu.app
 
@@ -137,49 +195,10 @@ Bodhi 的内置记忆不依赖单独安装 Jiandu CLI。本源码还提供了[�
 `~/.jiandu`。外部客户端按 Bamboo 的实际数据目录和文档中的平台路径拼出可执行文件绝对路径，
 并由宿主提供项目和会话权限上下文；可复制路径的界面属于后续接入工作。
 
-## 接入你的 agent
+</details>
 
-要共享项目记忆，每个客户端都要用**同一个 `--data-dir`** 和**同一个 `--project-id`** 启动。
-每个客户端各用一个自己的 `--session-id`（从 v0.3.0 起为可选默认值；仍建议填写，以便会话记忆分开）。ID 只能
-包含字母、数字、`-` 和 `_`。把 `/Users/you` 换成你的用户目录；JSON 和 TOML 不会展开 `~`。
-下面的示例使用已安装的 `jiandu` 可执行文件。如果没有全局安装，把命令换成 `npx`，并在原有参数前加上
-`-y` 和 `@bigduu/jiandu`（见[安装](#安装)）。
-
-**Claude Code：**
-
-```sh
-claude mcp add --scope user jiandu -- /opt/homebrew/bin/jiandu \
-  --data-dir "$HOME/.jiandu" --project-id my-app --session-id claude-code
-```
-
-**Codex**（`~/.codex/config.toml`）：
-
-```toml
-[mcp_servers.jiandu]
-command = "/opt/homebrew/bin/jiandu"
-args = ["--data-dir", "/Users/you/.jiandu", "--project-id", "my-app", "--session-id", "codex"]
-```
-
-**Cursor**（`~/.cursor/mcp.json`）/ **Claude Desktop**（`claude_desktop_config.json`）：
-
-```json
-{
-  "mcpServers": {
-    "jiandu": {
-      "command": "/opt/homebrew/bin/jiandu",
-      "args": ["--data-dir", "/Users/you/.jiandu", "--project-id", "my-app", "--session-id", "cursor"]
-    }
-  }
-}
-```
-
-对于通用 MCP 客户端，一个进程只服务一个项目。不加 `--project-id` 时，通用 MCP 客户端只能使用
-全局记忆：项目相关操作会直接报错，而不是去猜项目。有多个项目时，每个项目加一条服务配置，或者给
-每个项目单独写 `.cursor/mcp.json` / 用 `claude mcp add --scope project` 添加。
-
-试试：在一个 agent 里说*“在项目记忆里记下：我们只在周五发版。”*，再到连接同一项目的另一个
-agent 里问*“我们什么时候发版？”*。全新的数据目录第一次查询会提示缺少词法索引，agent 应对该
-范围执行一次 `rebuild` 后再查询。
+<details>
+<summary>版本记录和组件</summary>
 
 ## 选择版本
 
@@ -209,6 +228,11 @@ agent 里问*“我们什么时候发版？”*。全新的数据目录第一次
 - `jiandu-memory` 负责持久化、维护以及词法 / BM25 / 中文检索。
 - `jiandu-mcp` 通过 stdio 把存储暴露为一个名为 `memory` 的 MCP 工具，用 `action` 参数选择
   23 种记忆操作之一。同一个二进制还提供本地只读的浏览器控制台。
+
+</details>
+
+<details>
+<summary>记忆范围和宿主配置</summary>
 
 ## 记忆范围
 
@@ -324,6 +348,11 @@ Rust 宿主可以构造 `MemoryExecutionContext::default()`，并使用
 [逐次调用上下文源码](crates/jiandu-mcp/src/context.rs)与[测试](crates/jiandu-mcp/tests/call_context.rs)。共享项目记忆的 agent 使用同一个数据目录和
 同一个项目身份。先查询再写入，持久条目保持简洁，永远不要直接编辑简牍的数据文件。
 
+</details>
+
+<details>
+<summary>检索词、双语检索和经验学习</summary>
+
 ## 由调用方提供检索词
 
 宿主可以为单次 MCP `memory` 查询提供译词或别名。查询项目记忆仍需宿主授权的项目上下文。
@@ -427,7 +456,10 @@ jiandu learning maintain --data-dir "$ROOT" --scope project --project-id app
 旧索引仍可读取。要立即获得完整覆盖，可对已有范围分别执行 `rebuild`。
 派生索引用紧凑 JSON 存储，补充词项以空格分隔。磁盘占用随词汇量变化，仍用 `get` 读取原文。
 
-## 本地控制台
+</details>
+
+<details>
+<summary>控制台、记忆修订、技能和 Dream 快照</summary>
 
 ```shell
 jiandu ui
@@ -501,6 +533,11 @@ Markdown，然后用开始生成前观察到的代际调用 `dream_publish`：
 当前工具；Dream 只是一个低成本的初步概览。简牍从不选择或调用模型/provider，也不安排 Dream 的
 生成时间。
 
+</details>
+
+<details>
+<summary>从 Bamboo 导入和宿主集成</summary>
+
 ## 从 Bamboo 一次性导入
 
 在 Bamboo 把原生记忆存储切换到简牍根目录之前，先停止 Bamboo 的记忆写入，或做一个静态快照。目标
@@ -531,6 +568,11 @@ Bamboo 可以直接使用 `jiandu-memory`，并在组装动态上下文时优化
 预算仍由 Bamboo 负责。Bamboo 还负责 Dream 的生成提示词、模型选择、节奏、失败策略和提示词位置；
 简牍只保存最终带代际标记的快照。其他 agent 把 `jiandu-mcp` 当作共享记忆使用，不依赖 Bamboo 的
 运行时类型。
+
+</details>
+
+<details>
+<summary>命令行发布、测试和评测</summary>
 
 ## 发布独立 CLI
 
@@ -571,4 +613,8 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-targets --all-features --locked
 ```
 
-简牍采用 [MIT 许可证](LICENSE)。
+</details>
+
+[MIT](LICENSE) · [Bodhi](https://github.com/bigduu/Bodhi-AI) · [Zenith](https://github.com/bigduu/Zenith)
+
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/jiandu/)

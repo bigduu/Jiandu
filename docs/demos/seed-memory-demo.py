@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Exercise real stdio MCP in a fresh temporary store; never touch personal data."""
-import json, os, pathlib, subprocess, tempfile
+import json, os, subprocess, sys, tempfile
 
 binary = os.environ.get('JIANDU_BIN', 'jiandu')
-root = tempfile.mkdtemp(prefix='jiandu-readme-demo-')
+zh = sys.argv[1:] == ['zh']
+root = tempfile.mkdtemp(prefix='jiandu-field-notes-')
 proc = subprocess.Popen([binary, '--data-dir', root], stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE, text=True)
 serial = 0
@@ -20,7 +21,7 @@ def request(method, params):
                 raise RuntimeError(result['error'])
             return result['result']
 
-context = {'io.github.bigduu.jiandu/context': {'project_id': 'readme-demo'}}
+context = {'io.github.bigduu.jiandu/context': {'project_id': 'field-notes'}}
 def memory(**args):
     response = request('tools/call', dict(name='memory', arguments=args, _meta=context))
     if response.get('isError'):
@@ -33,26 +34,29 @@ def memory(**args):
 
 try:
     request('initialize', dict(protocolVersion='2025-03-26', capabilities={},
-                              clientInfo=dict(name='readme-demo', version='1.0')))
+                              clientInfo=dict(name='field-notes', version='1.0')))
     proc.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
     proc.stdin.flush()
-    # A fresh root has no lexical index. The server explicitly requests rebuild.
-    try:
-        memory(action='query', scope='project', query='demo release checklist')
-    except RuntimeError as error:
-        if 'lexical index is missing' not in str(error):
-            raise
-        print(json.dumps({'expected_error': str(error)}, ensure_ascii=False))
-        memory(action='rebuild', scope='project')
-        memory(action='query', scope='project', query='demo release checklist')
-    saved = memory(action='write', scope='project', type='reference',
-                   title='Demo: release checklist',
-                   content='Synthetic demo project. Before each release, run the tests, review the changelog, and record the rollback command.',
-                   tags=['demo', 'release'], keywords=['checklist', 'release'])
-    hits = memory(action='query', scope='project', query='release checklist')
-    assert saved['memory']['id'] in {hit['id'] for hit in hits['data']['items']}, 'Recall did not return the saved demo memory'
-    item = memory(action='get', id=saved['memory']['id'])
-    assert 'rollback command' in json.dumps(item)
+    records = [
+        ('Release window', 'Production releases go out on Fridays only. Run the test suite and review the changelog first.',
+         '发布窗口', '只在周五发布正式版。发布前先运行测试，再检查更新日志。'),
+        ('Theme colors', 'Use dark green on ivory for all printed guides.',
+         '主题颜色', '印刷版指南统一使用象牙白底色和深绿色文字。'),
+        ('Image sizes', 'Export the cover at 1600 × 900 and thumbnails at 400 × 225.',
+         '图片尺寸', '封面导出为 1600 × 900，缩略图为 400 × 225。'),
+        ('Preview site', 'Use npm run dev to start the local preview server.',
+         '预览网站', '运行 npm run dev 启动本地预览服务。'),
+    ]
+    for i, record in enumerate(records):
+        title, content = record[2:] if zh else record[:2]
+        saved = memory(action='write', scope='project', type='reference',
+                       title=title, content=content, tags=['demo'])
+        if i == 0:
+            target = saved['memory']['id']
+    hits = memory(action='query', scope='project', query='发布' if zh else 'release')
+    assert hits['data']['items'][0]['id'] == target
+    item = memory(action='get', id=target)
+    assert ('周五' if zh else 'Fridays') in json.dumps(item, ensure_ascii=False)
     print(json.dumps({'demo_data_dir': root}))
 finally:
     proc.terminate()

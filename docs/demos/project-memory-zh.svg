@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc" width="960" height="364" viewBox="0 0 960 364">
+<title id="title">简牍 · 共享项目记忆</title>
+<desc id="desc">流程示意。Claude Code 在项目记忆中保存周五发布的约定，Codex 查询发布时间并读到这条记忆。</desc>
+<style>
+  text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 22px; font-weight: 550; fill: #223538 }
+  .small { font-size: 18px; font-weight: 500; fill: #526760 }
+  .lead { font-size: 27px; font-weight: 650 }
+  .mono { font-family: "SFMono-Regular", Consolas, monospace; font-size: 19px }
+  .accent { fill: #096c58 }
+  .on { fill: #ffffff }
+  .final { opacity: 1 }
+  .early, .cue { opacity: 0 }
+  @media (prefers-reduced-motion: no-preference) {
+    .start { animation: start 7.5s ease-in-out infinite }
+    .middle { animation: middle 7.5s ease-in-out infinite }
+    .final { animation: final 7.5s ease-in-out infinite }
+    .early { animation: early 7.5s ease-in-out infinite }
+    .cue { animation: cue 7.5s ease-in-out infinite }
+    .trace { stroke-dasharray: 560; animation: trace 7.5s linear infinite }
+    @keyframes start { 0%,96%,100% { opacity: .45 } 5%,90% { opacity: 1 } }
+    @keyframes middle { 0%,29%,96%,100% { opacity: .30 } 34%,90% { opacity: 1 } }
+    @keyframes final { 0%,61%,96%,100% { opacity: 0 } 66%,90% { opacity: 1 } }
+    @keyframes early { 0%,60%,100% { opacity: 1 } 63%,94% { opacity: 0 } }
+    @keyframes cue { 0%,30%,62%,100% { opacity: 0 } 35%,57% { opacity: 1 } }
+    @keyframes trace { 0% { stroke-dashoffset: 560 } 67%,90% { stroke-dashoffset: 0 } 100% { stroke-dashoffset: -560 } }
+  }
+</style>
+<rect width="960" height="364" rx="22" fill="#f7f5ec"/>
+<g transform="translate(36 30)">
+  <g fill="#096c58"><rect width="8" height="32" rx="3"/><rect x="12" width="8" height="32" rx="3"/><rect x="24" width="8" height="32" rx="3"/></g>
+  <text x="52" y="25" class="lead">简牍 Jiandu</text>
+  <text class="small" text-anchor="end" x="889" y="24">共享项目记忆   /   流程示意</text>
+</g>
+<g fill="none" stroke-width="3">
+  <path d="M231 233V279Q231 292 244 292H716Q729 292 729 279V233" stroke="#d2dacf"/>
+  <path d="M231 233V279Q231 292 244 292H716Q729 292 729 279V233" class="trace" pathLength="560" stroke="#096c58"/>
+</g>
+<g class="start">
+  <rect x="35" y="87" width="393" height="146" rx="17" fill="#ffffff" stroke="#d2dacf"/>
+  <text x="61" y="127" class="accent">Claude Code</text>
+  <text x="61" y="171">记住我们的发布约定。</text>
+  <text x="61" y="202">我们只在周五发布。</text>
+  <text x="209" y="274" text-anchor="end" class="mono accent">write</text>
+</g>
+<g class="middle">
+  <rect x="532" y="87" width="393" height="146" rx="17" fill="#fff" stroke="#d2dacf"/>
+  <text x="558" y="127" class="accent">Codex</text>
+  <text x="558" y="171">我们什么时候发布？</text>
+  <text x="751" y="274" class="mono accent">query → get</text>
+</g>
+<g class="start">
+  <rect x="322" y="253" width="316" height="78" rx="15" fill="#096c58"/>
+  <path d="M352 277h14l5 6h17v24h-36z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+  <text x="408" y="300" class="mono on">project / my-app</text>
+</g>
+<g class="final">
+  <text x="558" y="205" class="accent">只在周五。</text>
+  <path d="M716 248l13 -13 13 13" fill="none" stroke="#096c58" stroke-width="3"/>
+</g>
+</svg>
