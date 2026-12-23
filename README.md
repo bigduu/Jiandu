@@ -148,15 +148,8 @@ python3 -B scripts/package_desktop.py --output target/desktop
 
 ### Command line
 
-With Node.js 18 or newer, install the standalone CLI globally. Use
-`npm update -g @bigduu/jiandu` for later updates. Check the CLI version with
-`jiandu --version` or `jiandu -V`. Both print the version and exit without opening a memory store.
-
-```sh
-npm install --global @bigduu/jiandu@latest
-jiandu --version
-jiandu --help
-```
+After [installing the CLI](#install), use `npm update -g @bigduu/jiandu` for updates.
+Check the version with `jiandu --version` or `jiandu -V`. Both print the version and exit without opening a memory store.
 
 The launcher downloads the matching GitHub Release at install time or on
 first use and checks it against `SHA256SUMS`. It supports macOS on Apple
