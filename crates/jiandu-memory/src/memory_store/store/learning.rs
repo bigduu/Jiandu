@@ -1,6 +1,9 @@
 //! Session notes remain working memory. Reflections live outside the indexes
 //! until a host supplies evidence. Once promoted, the Markdown topic is the
 //! only authority. Neither access logs nor model confidence are evidence.
+mod guarded;
+#[cfg(test)]
+mod guarded_tests;
 use super::*;
 use chrono::{DateTime, Duration, Utc};
 
@@ -71,9 +74,81 @@ pub struct LearningEvidence {
     // Hash host identifiers to avoid copying session/event names into prompts.
     observations: Vec<String>,
     outcomes: BTreeMap<String, Feedback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guard: Option<DecisionGuard>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct DecisionGuard {
+    generation: String,
+    // Fingerprint of the last generation-changing request. A lost reply may
+    // acknowledge that exact event, but must never disclose the new token.
+    retry: Option<String>,
+    // Only old topic IDs included the trigger list.
+    original_triggers: Option<Vec<String>>,
+}
+
+impl DecisionGuard {
+    fn new() -> io::Result<Self> {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes)
+            .map_err(|_| io::Error::other("lesson generation unavailable"))?;
+        Ok(Self {
+            generation: format!("{:032x}", u128::from_le_bytes(bytes)),
+            retry: None,
+            original_triggers: None,
+        })
+    }
+
+    fn fingerprint(generation: &str, event: &str, outcome: Feedback) -> String {
+        digest(&format!("{generation}\0{event}\0{outcome:?}"))
+    }
+
+    fn advance(&mut self, receipt: Option<(&str, Feedback)>) -> io::Result<()> {
+        self.retry =
+            receipt.map(|(event, outcome)| Self::fingerprint(&self.generation, event, outcome));
+        self.generation = Self::new()?.generation;
+        Ok(())
+    }
 }
 
 impl LearningEvidence {
+    pub(super) fn is_guarded(&self) -> bool {
+        self.guard.is_some()
+    }
+
+    fn generation(&self) -> Option<String> {
+        self.guard.as_ref().map(|guard| guard.generation.clone())
+    }
+
+    fn protect(&mut self) -> io::Result<bool> {
+        if self.is_guarded() {
+            return Ok(false);
+        }
+        self.guard = Some(DecisionGuard::new()?);
+        Ok(true)
+    }
+
+    fn authorize(
+        &self,
+        generation: Option<&str>,
+        event: &str,
+        outcome: Feedback,
+    ) -> io::Result<()> {
+        match (&self.guard, generation) {
+            (None, None) => Ok(()),
+            (Some(guard), Some(token)) if guard.generation == token => Ok(()),
+            (Some(guard), Some(token))
+                if guard.retry.as_deref()
+                    == Some(&DecisionGuard::fingerprint(token, event, outcome))
+                    && self.outcomes.get(&digest(event)) == Some(&outcome) =>
+            {
+                Ok(())
+            }
+            _ => Err(invalid("missing or stale lesson generation")),
+        }
+    }
+
     pub fn strength(&self, now: DateTime<Utc>) -> f64 {
         let Some(last) = self.last_verified else {
             return 0.0;
@@ -137,6 +212,8 @@ type Candidates = BTreeMap<String, Candidate>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reflection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<String>,
     pub id: String,
     pub experience: Experience,
     /// None means short-term only, outside all durable views.
@@ -150,6 +227,7 @@ pub struct Reflection {
 impl Candidate {
     fn snapshot(&self, id: &str, status: Option<DurableMemoryStatus>) -> Reflection {
         Reflection {
+            generation: self.evidence.generation(),
             id: id.to_owned(),
             experience: self.experience.clone(),
             status,
@@ -175,13 +253,13 @@ impl Candidate {
             triggers: evidence.triggers.clone(),
         };
         // Editing a claim via legacy merge/restore must never transfer trust.
-        if lesson_id(
+        if !evidence.matches_id(
             meta.scope,
             meta.project_key.as_deref(),
             meta.section_id.as_ref(),
             &experience,
-        )? != meta.id
-        {
+            &meta.id,
+        )? {
             return Err(invalid(
                 "lesson content changed; reflect on the new claim separately",
             ));
@@ -195,6 +273,8 @@ impl Candidate {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Lesson {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<String>,
     pub id: String,
     pub scope: MemoryScope,
     pub title: String,
@@ -221,8 +301,33 @@ fn lesson_id(
     section: Option<&SectionId>,
     exp: &Experience,
 ) -> io::Result<String> {
-    let identity = serde_json::to_string(&(scope, project, section, exp))?;
+    let identity = serde_json::to_string(&(scope, project, section, exp.kind, &exp.content))?;
     Ok(format!("lesson_{}", digest(&identity)))
+}
+
+impl LearningEvidence {
+    fn matches_id(
+        &self,
+        scope: MemoryScope,
+        project: Option<&str>,
+        section: Option<&SectionId>,
+        exp: &Experience,
+        id: &str,
+    ) -> io::Result<bool> {
+        if lesson_id(scope, project, section, exp)? == id {
+            return Ok(true);
+        }
+        let mut original = exp.clone();
+        if let Some(triggers) = self
+            .guard
+            .as_ref()
+            .and_then(|g| g.original_triggers.as_ref())
+        {
+            original.triggers.clone_from(triggers);
+        }
+        let identity = serde_json::to_string(&(scope, project, section, original))?;
+        Ok(format!("lesson_{}", digest(&identity)) == id)
+    }
 }
 
 impl MemoryStore {
@@ -260,10 +365,21 @@ impl MemoryStore {
         &self,
         scope: MemoryScope,
         session_id: &str,
-        mut experience: Experience,
+        experience: Experience,
     ) -> io::Result<Reflection> {
-        let key = self.learning_key(scope)?;
-        let session = digest(validate_session_id(session_id)?);
+        self.observe(scope, session_id, experience, false).await
+    }
+
+    pub async fn reflect_guarded(
+        &self,
+        scope: MemoryScope,
+        session_id: &str,
+        experience: Experience,
+    ) -> io::Result<Reflection> {
+        self.observe(scope, session_id, experience, true).await
+    }
+
+    fn normalize_experience(mut experience: Experience) -> io::Result<Experience> {
         experience.title = validate_memory_title(&experience.title)?.to_owned();
         experience.content = experience.content.trim().to_owned();
         if experience.content.is_empty()
@@ -288,13 +404,41 @@ impl MemoryStore {
         {
             return Err(invalid("searchable triggers required"));
         }
-        let id = lesson_id(scope, key, self.section_id_for(scope), &experience)?;
+        Ok(experience)
+    }
+
+    async fn observe(
+        &self,
+        scope: MemoryScope,
+        session_id: &str,
+        experience: Experience,
+        guarded: bool,
+    ) -> io::Result<Reflection> {
+        let key = self.learning_key(scope)?;
+        let session = digest(validate_session_id(session_id)?);
+        let experience = Self::normalize_experience(experience)?;
         let _guard = self.acquire_scope_write_guard(scope, key).await?;
-        if let Some(doc) = self.get_memory_at_locator(scope, key, &id).await? {
-            return Ok(Candidate::from_topic(&doc)?.snapshot(&id, Some(doc.frontmatter.status)));
-        }
         let now = Utc::now();
         let (mut pending, _) = self.pending(scope, now).await?;
+        let id = self.claim_id(scope, &experience, &pending).await?;
+        if let Some(mut doc) = self.get_memory_at_locator(scope, key, &id).await? {
+            let status = doc.frontmatter.status;
+            let mut candidate = Candidate::from_topic(&doc)?;
+            if guarded {
+                if status != DurableMemoryStatus::Active
+                    || candidate.evidence.strength(now) <= MIN_STRENGTH
+                {
+                    return Err(invalid("review the current lesson before reconsidering it"));
+                }
+                if candidate.evidence.protect()? {
+                    doc.frontmatter.learning = Some(candidate.evidence.clone());
+                    self.persist_document(&doc).await?;
+                }
+            } else if candidate.evidence.is_guarded() {
+                return Err(invalid("use guarded reflection"));
+            }
+            return Ok(candidate.snapshot(&id, Some(status)));
+        }
         if pending.len() >= CANDIDATE_LIMIT && !pending.contains_key(&id) {
             return Err(invalid("review pending experiences before adding more"));
         }
@@ -313,9 +457,18 @@ impl MemoryStore {
                 confirmed: false,
                 observations: vec![],
                 outcomes: BTreeMap::new(),
+                guard: None,
             },
         });
 
+        if guarded {
+            if item.evidence.failures > 0 {
+                return Err(invalid("review the current lesson before reconsidering it"));
+            }
+            item.evidence.protect()?;
+        } else if item.evidence.is_guarded() {
+            return Err(invalid("use guarded reflection"));
+        }
         if item.evidence.observations.len() < EVIDENCE_LIMIT
             && !item.evidence.observations.contains(&session)
         {
@@ -351,6 +504,29 @@ impl MemoryStore {
         event: &str,
         outcome: Feedback,
     ) -> io::Result<Reflection> {
+        self.apply_feedback(scope, id, None, event, outcome).await
+    }
+
+    pub async fn record_feedback_guarded(
+        &self,
+        scope: MemoryScope,
+        id: &str,
+        generation: &str,
+        event: &str,
+        outcome: Feedback,
+    ) -> io::Result<Reflection> {
+        self.apply_feedback(scope, id, Some(generation), event, outcome)
+            .await
+    }
+
+    async fn apply_feedback(
+        &self,
+        scope: MemoryScope,
+        id: &str,
+        generation: Option<&str>,
+        event: &str,
+        outcome: Feedback,
+    ) -> io::Result<Reflection> {
         let key = self.learning_key(scope)?;
         let event = validate_memory_id(event)?;
         let id = validate_memory_id(id)?;
@@ -365,16 +541,41 @@ impl MemoryStore {
             })?,
         };
         let exp = &candidate.experience;
-        if lesson_id(scope, key, self.section_id_for(scope), exp)? != id {
+        if !candidate
+            .evidence
+            .matches_id(scope, key, self.section_id_for(scope), exp, id)?
+        {
             return Err(invalid("reflection identity mismatch"));
         }
-        let changed = candidate.evidence.record(event, outcome, now)?;
-        if !changed && let Some(doc) = doc {
-            // A crash can leave a committed topic with stale derived artifacts.
-            self.refresh_scope_artifacts(scope, key).await?;
-            return Ok(candidate.snapshot(id, Some(doc.frontmatter.status)));
+        candidate.evidence.authorize(generation, event, outcome)?;
+        let previous = doc.as_ref().map(|doc| doc.frontmatter.status);
+        if generation.is_some()
+            && previous
+                .is_some_and(|status| candidate.evidence.decayed_status(status, now).is_some())
+            && matches!(outcome, Feedback::Confirmed | Feedback::Verified)
+        {
+            return Err(invalid("expired lesson requires review"));
         }
-        if doc.is_none() && !candidate.evidence.promotable() {
+        if !candidate.evidence.record(event, outcome, now)? {
+            if doc.is_some() {
+                // A crash can leave a committed topic with stale derived artifacts.
+                self.refresh_scope_artifacts(scope, key).await?;
+            }
+            let mut reply = candidate.snapshot(id, previous);
+            reply.generation = generation.map(str::to_owned);
+            return Ok(reply);
+        }
+        if let Some(guard) = &mut candidate.evidence.guard {
+            if matches!(outcome, Feedback::Failed | Feedback::Corrected)
+                || previous.is_some_and(|status| status != DurableMemoryStatus::Active)
+            {
+                guard.advance(Some((event, outcome)))?;
+            }
+        }
+        if doc.is_none()
+            && !candidate.evidence.promotable()
+            && !(generation.is_some() && outcome == Feedback::Corrected)
+        {
             let result = candidate.snapshot(
                 id,
                 (outcome == Feedback::Corrected).then_some(DurableMemoryStatus::Contradicted),
@@ -444,7 +645,7 @@ impl MemoryStore {
         meta.updated_by = actor;
         meta.updated_at = time;
         let result = candidate.snapshot(id, Some(meta.status));
-        self.write_document(&topic).await?;
+        self.persist_document(&topic).await?;
         pending.remove(id);
         self.write_json_file(self.candidates_path(scope)?, &pending)
             .await?;
@@ -492,6 +693,7 @@ impl MemoryStore {
             let reliability = (evidence.successes + 1) as f64
                 / (evidence.successes + evidence.failures + 1) as f64;
             lessons.push(Lesson {
+                generation: evidence.generation(),
                 id: id.clone(),
                 scope,
                 title: doc.frontmatter.title,
@@ -507,6 +709,24 @@ impl MemoryStore {
     /// Explicit host erasure of one learned topic and its local derived copies.
     /// Does not erase original conversations, external copies or unrelated topics.
     pub async fn forget_lesson(&self, scope: MemoryScope, id: &str) -> io::Result<bool> {
+        self.erase_lesson(scope, id, None).await
+    }
+
+    pub async fn forget_lesson_guarded(
+        &self,
+        scope: MemoryScope,
+        id: &str,
+        generation: &str,
+    ) -> io::Result<bool> {
+        self.erase_lesson(scope, id, Some(generation)).await
+    }
+
+    async fn erase_lesson(
+        &self,
+        scope: MemoryScope,
+        id: &str,
+        generation: Option<&str>,
+    ) -> io::Result<bool> {
         let key = self.learning_key(scope)?;
         let id = validate_memory_id(id)?;
         if !id.starts_with("lesson_") {
@@ -518,16 +738,28 @@ impl MemoryStore {
             .read_optional_json_file(path.clone())
             .await?
             .unwrap_or_default();
+        let topic = self.get_memory_at_locator(scope, key, id).await?;
+        let evidence = match &topic {
+            Some(doc) => doc
+                .frontmatter
+                .learning
+                .as_ref()
+                .ok_or_else(|| invalid("not a learned topic"))?,
+            None => match items.get(id) {
+                Some(item) => &item.evidence,
+                None => return Ok(false),
+            },
+        };
+        if evidence.generation().as_deref() != generation {
+            return Err(invalid("missing or stale lesson generation"));
+        }
         let removed = items.remove(id).is_some();
         if removed {
             self.write_json_file(path, &items).await?;
         }
-        let Some(topic) = self.get_memory_at_locator(scope, key, id).await? else {
+        let Some(topic) = topic else {
             return Ok(removed);
         };
-        if topic.frontmatter.learning.is_none() {
-            return Err(invalid("not a learned topic"));
-        }
         let revisions = self
             .resolver
             .scope_root(scope, key)
@@ -543,6 +775,29 @@ impl MemoryStore {
         fs::remove_file(topic.path).await?;
         self.refresh_scope_artifacts(scope, key).await?;
         Ok(true)
+    }
+
+    async fn decay_lesson(
+        &self,
+        doc: &mut DurableMemoryDocument,
+        status: DurableMemoryStatus,
+    ) -> io::Result<()> {
+        if let Some(guard) = doc
+            .frontmatter
+            .learning
+            .as_mut()
+            .and_then(|e| e.guard.as_mut())
+        {
+            guard.advance(None)?;
+        }
+        doc.frontmatter.status = status;
+        doc.frontmatter.updated_at = now_rfc3339();
+        doc.frontmatter.updated_by = CreatedBy {
+            kind: "learning_decay".into(),
+            actor: Some("host".into()),
+            id: None,
+        };
+        self.persist_document(doc).await
     }
 
     pub async fn maintain_learning(&self, scope: MemoryScope) -> io::Result<RetentionReport> {
@@ -569,26 +824,15 @@ impl MemoryStore {
             let Some(evidence) = &doc.frontmatter.learning else {
                 continue;
             };
-            if !matches!(
-                doc.frontmatter.status,
-                DurableMemoryStatus::Active | DurableMemoryStatus::Stale
-            ) {
-                continue;
-            }
-            let strength = evidence.strength(now);
-            let status = if strength <= MIN_STRENGTH * MIN_STRENGTH {
-                report.archived += 1;
-                DurableMemoryStatus::Archived
-            } else if strength <= MIN_STRENGTH
-                && doc.frontmatter.status == DurableMemoryStatus::Active
-            {
-                report.stale += 1;
-                DurableMemoryStatus::Stale
-            } else {
+            let Some(status) = evidence.decayed_status(doc.frontmatter.status, now) else {
                 continue;
             };
-            self.set_memory_status(&mut doc, status, "learning_decay", "host")
-                .await?;
+            if status == DurableMemoryStatus::Archived {
+                report.archived += 1;
+            } else {
+                report.stale += 1;
+            }
+            self.decay_lesson(&mut doc, status).await?;
         }
         if report.stale + report.archived > 0 {
             self.refresh_scope_artifacts(scope, key).await?;
@@ -745,6 +989,7 @@ mod tests {
         for i in 0..=MAX_QUERY_LIMIT {
             let mut distractor = exp(LearningKind::Procedure);
             distractor.title = format!("unrelated {i}");
+            distractor.content = format!("Review nightly job {i}");
             distractor.triggers = vec![format!("run tests nightly release pipeline job{i}")];
             let candidate = store.reflect(Global, "seed", distractor).await.unwrap();
             store

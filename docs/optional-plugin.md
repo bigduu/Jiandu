@@ -1,7 +1,9 @@
 # Jiandu plugin
 
 Bamboo hosts using the plugin protocol require Jiandu 0.8.0 or newer.
-Older releases with native memory can continue to use the same data directory.
+Upgrade **all writers** before enabling guarded learning in a shared data directory.
+Older binaries may discard generation metadata or write feedback without checking it.
+Use a separate data root if any writer cannot upgrade.
 The signed executable supports trusted hosts through the private command
 `jiandu host-v1 --data-dir /absolute/path`, external MCP clients through
 the default command and the read-only console through `ui`. Never forward
@@ -23,6 +25,42 @@ catalog before users can download that version from the plugin center.
 Workflow candidates and publication require a provisioned signing key, verified
 Ed25519 sidecars and separate acceptance of Jiandu's reviewed public key in the
 consumer. A bundle checksum alone does not satisfy that trust policy.
+
+## Guarded lesson feedback
+
+The trusted host probes `learning_capabilities` with `[]` on each new pipe.
+Require `{"ok":{"feedback_generation":1}}` before relying on guarded feedback.
+An unsupported operation means this host cannot provide the guarantee.
+Disable asynchronous feedback for that pipe. Never replay a guarded operation
+through the legacy method.
+
+| host-v1 method | Positional arguments | Result under `ok` |
+| --- | --- | --- |
+| `reflect_guarded` | scope, session, experience | Proposal with an opaque `generation` |
+| `recall_lessons_guarded` | scope, query | Lessons with their own `generation` |
+| `read_lesson` | scope, id | Current proposal or topic, status and `generation` |
+| `record_feedback_guarded` | scope, id, generation, event ID, outcome | Reflection after the decision |
+| `update_lesson_aliases` | scope, id, generation, triggers | Reflection with the revised retrieval terms |
+
+Keep project and section in the request envelope. Save the generation at
+observation time, together with the exact scope and lesson ID. A retry must
+send the original arguments unchanged. A stale generation or an unguarded
+write to a protected lesson returns `InvalidInput`. Missing or expired
+proposals return `NotFound`. A repeated transition can acknowledge its
+original event without issuing a fresh token.
+
+The first guarded observation or read protects a legacy record in place.
+Legacy recall remains read-only. To reconsider withdrawn guidance, show the
+result of a new `read_lesson` to the user and send a fresh explicit
+`confirmed` decision against that generation. Never refresh a rejected
+decision in the background. Keep all evidence and feedback operations out of
+model arguments.
+
+An alias edit preserves the decision and evidence. To replace advice, first
+withdraw the old lesson with `corrected`, then propose the revised body
+separately. If the proposal fails, the old advice stays withdrawn. An unrelated
+proposal never implicitly withdraws another lesson. Erasure and expiry
+discard the old generation even if the same claim is proposed again.
 
 ## Installed executable and shared data
 

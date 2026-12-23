@@ -207,11 +207,14 @@ impl MemoryServer {
             MemoryArgs::Lessons { scope, query } => {
                 let scope = parse_durable_scope(&scope, "lessons")?;
                 let access = self.resolve_access(None, scope)?;
-                let data = access
+                let mut data = access
                     .store
                     .recall_lessons(scope, &query)
                     .await
                     .map_err(|e| execution("Lesson recall failed", e))?;
+                for lesson in &mut data {
+                    lesson.generation = None;
+                }
                 Ok(json!({"action":"lessons", "data":data}))
             }
             MemoryArgs::Query {
@@ -1064,6 +1067,7 @@ fn document_result(
     {
         evidence.remove("observations");
         evidence.remove("outcomes");
+        evidence.remove("guard");
     }
     json!({
         "action": action,

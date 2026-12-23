@@ -499,6 +499,14 @@ jiandu learning verified --data-dir "$ROOT" --scope project --project-id app --i
 jiandu learning maintain --data-dir "$ROOT" --scope project --project-id app
 ```
 
+For asynchronous decisions, upgrade all writers first or use an isolated
+directory. The [trusted host protocol](docs/optional-plugin.md#guarded-lesson-feedback)
+binds feedback to the observed generation. To review a lesson locally,
+run `jiandu learning read` with the same scope flags and `--id "$ID"`.
+This protects the record. Include `--generation "$GENERATION"` from that
+review on subsequent feedback or erasure. Reconsider a withdrawal only after a fresh
+review and a new user decision.
+
 - Explicit `confirmed` promotes a proposal. Facts, decisions, procedures and lessons also qualify when successful checks exceed failures by at least two. Preferences and constraints always require confirmation.
 - `failed` suspends guidance. `corrected` withdraws it. Reconfirm withdrawn or archived lessons explicitly. Submit replacement content separately.
 - `lessons` ranks triggers with BM25, checks the current topic, status and retention, and returns up to three results. Reads never reinforce a claim. Use `query` to inspect historical records. A trigger must match in full before it can occupy a candidate slot. Provide separate alternatives for different phrasings.

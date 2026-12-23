@@ -12,6 +12,7 @@ pub(super) async fn run(args: Vec<String>) -> io::Result<()> {
         .ok_or_else(|| invalid_input("missing learning operation"))?;
     let (mut root, mut project, mut section, mut scope, mut id, mut event) =
         (None, None, None, None, None, None);
+    let mut generation = None;
     while let Some(flag) = args.next() {
         let slot = match flag.as_str() {
             "--data-dir" => &mut root,
@@ -20,6 +21,7 @@ pub(super) async fn run(args: Vec<String>) -> io::Result<()> {
             "--section-id" => &mut section,
             "--id" => &mut id,
             "--event" => &mut event,
+            "--generation" => &mut generation,
             _ => return Err(invalid_input(format!("unknown flag {flag}"))),
         };
         if slot.is_some() {
@@ -53,20 +55,36 @@ pub(super) async fn run(args: Vec<String>) -> io::Result<()> {
             ));
         }
     };
+    if generation.is_some() && event.is_none() && action != "forget" {
+        return Err(invalid_input("--generation requires feedback"));
+    }
     let result = match (action.as_str(), id, event) {
+        ("read", Some(id), None) => serde_json::to_value(store.read_lesson(scope, &id).await?)?,
         ("pending", None, None) => serde_json::to_value(store.pending_reflections(scope).await?)?,
         ("maintain", None, None) => serde_json::to_value(store.maintain_learning(scope).await?)?,
         ("forget", Some(id), None) => {
-            serde_json::json!({"removed":store.forget_lesson(scope, &id).await?})
+            let removed = match generation {
+                Some(token) => store.forget_lesson_guarded(scope, &id, &token).await?,
+                None => store.forget_lesson(scope, &id).await?,
+            };
+            serde_json::json!({"removed":removed})
         }
         (signal, Some(id), Some(event)) => {
             let outcome: Feedback = serde_json::from_value(signal.into())
                 .map_err(|_| invalid_input("unknown feedback"))?;
-            serde_json::to_value(store.record_feedback(scope, &id, &event, outcome).await?)?
+            let result = match generation {
+                Some(token) => {
+                    store
+                        .record_feedback_guarded(scope, &id, &token, &event, outcome)
+                        .await?
+                }
+                None => store.record_feedback(scope, &id, &event, outcome).await?,
+            };
+            serde_json::to_value(result)?
         }
         _ => {
             return Err(invalid_input(
-                "use pending, maintain, forget --id, or confirmed|verified|failed|corrected --id --event",
+                "use pending, maintain, read|forget --id, or confirmed|verified|failed|corrected --id --event [--generation]",
             ));
         }
     };
