@@ -93,7 +93,14 @@ impl LearningEvidence {
             }
             return Ok(false);
         }
-        if self.outcomes.len() >= EVIDENCE_LIMIT && feedback != Feedback::Corrected {
+        // Reserve room to suspend a full lesson and then withdraw it. Never
+        // evict an old receipt: a replay must not restore a suspended lesson.
+        let limit = match feedback {
+            Feedback::Verified | Feedback::Confirmed => EVIDENCE_LIMIT,
+            Feedback::Failed => EVIDENCE_LIMIT + 1,
+            Feedback::Corrected => EVIDENCE_LIMIT + 2,
+        };
+        if self.outcomes.len() >= limit {
             return Err(invalid("evidence limit reached; review this lesson"));
         }
         self.outcomes.insert(receipt, feedback);
@@ -604,6 +611,124 @@ mod tests {
             content: "Check the downloaded package".into(),
             triggers: vec!["发布".into(), "npm release".into()],
         }
+    }
+
+    async fn full_preference(store: &MemoryStore) -> String {
+        let id = store
+            .reflect(Global, "seed", exp(LearningKind::Preference))
+            .await
+            .unwrap()
+            .id;
+        // Seed the pending ledger without 255 filesystem transactions.
+        let now = Utc::now();
+        let (mut pending, _) = store.pending(Global, now).await.unwrap();
+        let evidence = &mut pending.get_mut(&id).unwrap().evidence;
+        for i in 0..255 {
+            assert!(evidence.record(&format!("v{i}"), Verified, now).unwrap());
+        }
+        assert_eq!(evidence.outcomes.len(), 255);
+        store
+            .write_json_file(store.candidates_path(Global).unwrap(), &pending)
+            .await
+            .unwrap();
+        let active = store
+            .record_feedback(Global, &id, "user", Confirmed)
+            .await
+            .unwrap();
+        assert_eq!((active.status, active.successes), (Some(Active), 256));
+        assert_eq!(store.recall_lessons(Global, "发布").await.unwrap().len(), 1);
+        id
+    }
+
+    #[tokio::test]
+    async fn full_ledger_suspends_then_withdraws_without_replaying_old_confirmations() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MemoryStore::new(dir.path());
+        let id = &full_preference(&store).await;
+        let other = MemoryStore::new(dir.path());
+        let (failure, confirmation) = tokio::join!(
+            store.record_feedback(Global, id, "failure", Failed),
+            other.record_feedback(Global, id, "extra", Confirmed)
+        );
+        assert_eq!(failure.unwrap().status, Some(Stale));
+        assert_eq!(
+            confirmation.unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        for (event, outcome, status, failures) in [
+            ("failure", Failed, Stale, 1),
+            ("withdraw", Corrected, Contradicted, 2),
+        ] {
+            let receipt = store
+                .record_feedback(Global, id, event, outcome)
+                .await
+                .unwrap();
+            assert_eq!((receipt.status, receipt.failures), (Some(status), failures));
+            let fresh = MemoryStore::new(dir.path());
+            let before = fresh.get_memory(id, None).await.unwrap().unwrap();
+            let evidence = before.frontmatter.learning.as_ref().unwrap();
+            assert_eq!(evidence.outcomes.len(), 256 + failures as usize);
+            assert!(!evidence.confirmed);
+            for (retry, signal) in [
+                (event, outcome),
+                ("user", Confirmed),
+                ("v0", Verified),
+                ("failure", Failed),
+            ] {
+                let result = fresh
+                    .record_feedback(Global, id, retry, signal)
+                    .await
+                    .unwrap();
+                assert_eq!((result.status, result.failures), (Some(status), failures));
+            }
+            for (conflict, signal) in [(event, Confirmed), ("v0", Failed)] {
+                let err = fresh
+                    .record_feedback(Global, id, conflict, signal)
+                    .await
+                    .unwrap_err();
+                assert!(err.to_string().contains("different outcome"));
+            }
+            for signal in [Failed, Verified, Confirmed, Corrected] {
+                if signal == Corrected && status == Stale {
+                    continue; // Withdrawal is still available in the next iteration.
+                }
+                assert!(
+                    fresh
+                        .record_feedback(Global, id, "extra", signal)
+                        .await
+                        .is_err()
+                );
+            }
+            assert_eq!(fresh.get_memory(id, None).await.unwrap().unwrap(), before);
+            assert!(
+                fresh
+                    .recall_lessons(Global, "发布")
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn full_ledger_allows_direct_withdrawal() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MemoryStore::new(dir.path());
+        let id = &full_preference(&store).await;
+        for _ in 0..2 {
+            let result = store
+                .record_feedback(Global, id, "withdraw", Corrected)
+                .await
+                .unwrap();
+            assert_eq!((result.status, result.failures), (Some(Contradicted), 1));
+        }
+        assert!(
+            store
+                .recall_lessons(Global, "发布")
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
