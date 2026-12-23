@@ -140,14 +140,8 @@ python3 -B scripts/package_desktop.py --output target/desktop
 
 ### 命令行
 
-使用 Node.js 18 或更新版本即可全局安装独立 CLI。以后用 `npm update -g @bigduu/jiandu` 更新。
+[安装 CLI](#安装) 后，使用 `npm update -g @bigduu/jiandu` 更新。
 用 `jiandu --version` 或 `jiandu -V` 查看版本。命令输出版本号后立即退出，不会打开记忆库。
-
-```sh
-npm install --global @bigduu/jiandu@latest
-jiandu --version
-jiandu --help
-```
 
 启动器在安装或首次运行时从 GitHub Releases 下载对应版本，用 `SHA256SUMS` 校验。
 支持 macOS（Apple Silicon 和 Intel）、Windows x64 和 Linux x64（glibc 2.35 及以上）。
