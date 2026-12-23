@@ -565,12 +565,11 @@ impl MemoryStore {
             reply.generation = generation.map(str::to_owned);
             return Ok(reply);
         }
-        if let Some(guard) = &mut candidate.evidence.guard {
-            if matches!(outcome, Feedback::Failed | Feedback::Corrected)
-                || previous.is_some_and(|status| status != DurableMemoryStatus::Active)
-            {
-                guard.advance(Some((event, outcome)))?;
-            }
+        if let Some(guard) = &mut candidate.evidence.guard
+            && (matches!(outcome, Feedback::Failed | Feedback::Corrected)
+                || previous.is_some_and(|status| status != DurableMemoryStatus::Active))
+        {
+            guard.advance(Some((event, outcome)))?;
         }
         if doc.is_none()
             && !candidate.evidence.promotable()
