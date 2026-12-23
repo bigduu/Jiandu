@@ -1723,6 +1723,7 @@ impl MemoryStore {
         let Some(fresh) = self.get_memory_at_locator(scope, project_key, id).await? else {
             return Ok(None);
         };
+        Self::require_unguarded(&fresh)?;
         source = fresh;
         let source_id = source.frontmatter.id.clone();
         let source_type = source.frontmatter.r#type;
@@ -2204,6 +2205,7 @@ impl MemoryStore {
             else {
                 return Ok(None);
             };
+            Self::require_unguarded(&doc)?;
             fresh_sources.push(doc);
         }
         sources = fresh_sources;
@@ -2635,6 +2637,18 @@ impl MemoryStore {
             tags_updated = true;
         }
 
+        for source_id in &source_ids {
+            if let Some(source) = self
+                .get_memory_at_locator(
+                    doc.frontmatter.scope,
+                    doc.frontmatter.project_key.as_deref(),
+                    source_id,
+                )
+                .await?
+            {
+                Self::require_unguarded(&source)?;
+            }
+        }
         if !source_ids.is_empty() {
             let mut supersedes = doc.frontmatter.relations.supersedes.clone();
             supersedes.extend(source_ids.iter().cloned());
@@ -3626,7 +3640,27 @@ impl MemoryStore {
         Ok(None)
     }
 
+    fn require_unguarded(doc: &DurableMemoryDocument) -> io::Result<()> {
+        if doc
+            .frontmatter
+            .learning
+            .as_ref()
+            .is_some_and(learning::LearningEvidence::is_guarded)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "use guarded lesson feedback",
+            ));
+        }
+        Ok(())
+    }
+
     async fn write_document(&self, doc: &DurableMemoryDocument) -> io::Result<()> {
+        Self::require_unguarded(doc)?;
+        self.persist_document(doc).await
+    }
+
+    async fn persist_document(&self, doc: &DurableMemoryDocument) -> io::Result<()> {
         validate_memory_id(&doc.frontmatter.id)?;
         if let Some(parent) = doc.path.parent() {
             fs::create_dir_all(parent).await?;

@@ -824,8 +824,26 @@ fn reflection_is_untrusted_until_operator_review_and_correction_invalidates_warm
     let evidence = &detail["memory"]["frontmatter"]["learning"];
     assert_eq!(evidence["successes"], 1);
     assert!(evidence.get("outcomes").is_none() && evidence.get("observations").is_none());
-    operator("corrected", &["--id", id, "--event", "correction"]);
+    let reviewed = operator("read", &["--id", id]);
+    let token = reviewed["generation"].as_str().unwrap();
+    let shown = success(client.call(lookup.clone(), ctx.clone()));
+    assert_eq!(shown["data"][0]["id"], id);
+    assert!(shown["data"][0].get("generation").is_none());
+    let detail = success(client.call(json!({"action":"get","id":id}), ctx.clone()));
+    assert!(
+        detail["memory"]["frontmatter"]["learning"]
+            .get("guard")
+            .is_none()
+    );
+    let withdrawn = operator(
+        "corrected",
+        &["--id", id, "--event", "correction", "--generation", token],
+    );
     assert_eq!(success(client.call(lookup, ctx))["data"], json!([]));
-    assert_eq!(operator("forget", &["--id", id])["removed"], true);
+    let token = withdrawn["generation"].as_str().unwrap();
+    assert_eq!(
+        operator("forget", &["--id", id, "--generation", token])["removed"],
+        true
+    );
     assert_eq!(operator("pending", &[]), json!([]));
 }

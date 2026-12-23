@@ -52,3 +52,111 @@ fn truncated_frame_never_executes() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
 }
+
+struct Host {
+    child: std::process::Child,
+    replies: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Host {
+    fn start(root: &std::path::Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_jiandu"))
+            .args(["host-v1", "--data-dir"])
+            .arg(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let replies = std::io::BufReader::new(child.stdout.take().unwrap());
+        Self { child, replies }
+    }
+
+    fn call(&mut self, method: &str, args: Value) -> Value {
+        use std::io::BufRead;
+        let request = json!({"project":"app","method":method,"args":args});
+        writeln!(self.child.stdin.as_mut().unwrap(), "{request}").unwrap();
+        let mut reply = String::new();
+        self.replies.read_line(&mut reply).unwrap();
+        serde_json::from_str(&reply).unwrap()
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.child.stdin.take();
+        self.child.wait().unwrap();
+    }
+}
+
+#[test]
+fn withdrawal_survives_late_confirmation_across_pipes_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = Host::start(dir.path());
+    let mut second = Host::start(dir.path());
+    assert_eq!(
+        first.call("learning_capabilities", json!([]))["ok"]["feedback_generation"],
+        1
+    );
+    let proposal = json!(["project", "origin", {
+        "kind":"preference","title":"Whitespace","content":"Allow padded answers",
+        "triggers":["answer"]
+    }]);
+    let legacy = first.call("reflect", proposal.clone());
+    let id = &legacy["ok"]["id"];
+    assert_eq!(
+        first.call(
+            "record_feedback",
+            json!(["project", id, "publish", "confirmed"])
+        )["ok"]["status"],
+        "active"
+    );
+    let recall = json!(["project", "answer"]);
+    let shown = second.call("recall_lessons_guarded", recall.clone());
+    let generation = &shown["ok"][0]["generation"];
+    assert!(generation.is_string(), "{shown}");
+    let decision = json!(["project", id, generation, "withdraw", "corrected"]);
+    assert_eq!(
+        second.call("record_feedback_guarded", decision.clone())["ok"]["status"],
+        "contradicted"
+    );
+    drop(second);
+    assert_eq!(
+        first.call(
+            "record_feedback",
+            json!(["project", id, "older", "confirmed"])
+        )["kind"],
+        "InvalidInput"
+    );
+    drop(first);
+
+    let mut fresh = Host::start(dir.path());
+    let retry = fresh.call("record_feedback_guarded", decision);
+    assert_eq!(retry["ok"]["failures"], 1);
+    assert_eq!(&retry["ok"]["generation"], generation);
+    assert_eq!(
+        fresh.call(
+            "record_feedback_guarded",
+            json!(["project", id, generation, "late", "confirmed"])
+        )["kind"],
+        "InvalidInput"
+    );
+    assert_eq!(
+        fresh.call("reflect_guarded", proposal)["kind"],
+        "InvalidInput"
+    );
+    assert_eq!(
+        fresh.call("recall_lessons", recall.clone())["ok"],
+        json!([])
+    );
+    let reviewed = fresh.call("read_lesson", json!(["project", id]));
+    assert_eq!(reviewed["ok"]["status"], "contradicted");
+    let current = &reviewed["ok"]["generation"];
+    assert_ne!(current, generation);
+    let reopened = fresh.call(
+        "record_feedback_guarded",
+        json!(["project", id, current, "new", "confirmed"]),
+    );
+    assert_eq!(reopened["ok"]["status"], "active");
+    assert_ne!(reopened["ok"]["generation"], *current);
+    assert_eq!(&fresh.call("recall_lessons", recall)["ok"][0]["id"], id);
+}
