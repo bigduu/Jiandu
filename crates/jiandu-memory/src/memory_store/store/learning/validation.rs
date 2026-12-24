@@ -112,7 +112,7 @@ impl ValidationEvidence {
         Ok(true)
     }
 
-    fn grade(&self) -> LessonValidation {
+    pub(super) fn grade(&self) -> LessonValidation {
         let (mut positive, mut negative, mut regression) = (0, 0, 0);
         for case in &self.passes {
             match case.kind {

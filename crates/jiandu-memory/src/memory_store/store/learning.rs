@@ -3,8 +3,10 @@
 //! only authority. Neither access logs nor model confidence are evidence.
 mod examples;
 mod guarded;
+mod rollout;
 mod validation;
 pub use examples::{LessonApplicability, LessonExamples};
+pub use rollout::{SkillRef, SkillRollout};
 pub use validation::{LessonCheck, LessonTier, LessonValidation};
 #[cfg(test)]
 mod guarded_tests;
@@ -92,13 +94,16 @@ struct DecisionGuard {
     original_triggers: Option<Vec<String>>,
 }
 
+fn fresh_token() -> io::Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| io::Error::other("lesson generation unavailable"))?;
+    Ok(format!("{:032x}", u128::from_le_bytes(bytes)))
+}
+
 impl DecisionGuard {
     fn new() -> io::Result<Self> {
-        let mut bytes = [0u8; 16];
-        getrandom::fill(&mut bytes)
-            .map_err(|_| io::Error::other("lesson generation unavailable"))?;
         Ok(Self {
-            generation: format!("{:032x}", u128::from_le_bytes(bytes)),
+            generation: fresh_token()?,
             retry: None,
             original_triggers: None,
         })
@@ -111,7 +116,7 @@ impl DecisionGuard {
     fn advance(&mut self, receipt: Option<(&str, Feedback)>) -> io::Result<()> {
         self.retry =
             receipt.map(|(event, outcome)| Self::fingerprint(&self.generation, event, outcome));
-        self.generation = Self::new()?.generation;
+        self.generation = fresh_token()?;
         Ok(())
     }
 }
@@ -296,6 +301,32 @@ pub struct RetentionReport {
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
+
+// Fits all 192 escaped example terms plus a full validation history,
+// or a full scope's rollout assignments.
+async fn read_learning_state<T: serde::de::DeserializeOwned>(
+    path: PathBuf,
+) -> io::Result<Option<T>> {
+    use tokio::io::AsyncReadExt;
+    const LIMIT: u64 = 256 * 1024;
+    let file = match fs::File::open(path).await {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).await?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "oversized learning state",
+        ));
+    }
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid learning state"))
+}
+
 fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
@@ -764,6 +795,7 @@ impl MemoryStore {
             return Ok(removed);
         };
         if matches!(scope, MemoryScope::Project | MemoryScope::Section) {
+            self.clear_rollouts(scope, key, id).await?;
             let examples = self.examples_path(scope, key, id);
             if fs::try_exists(&examples).await? {
                 fs::remove_file(examples).await?;

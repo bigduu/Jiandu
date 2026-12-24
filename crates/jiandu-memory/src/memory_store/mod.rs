@@ -30,7 +30,8 @@ pub use recall::{
 };
 pub use store::learning::{
     Experience, Feedback, LearningEvidence, LearningKind, Lesson, LessonApplicability, LessonCheck,
-    LessonExamples, LessonTier, LessonValidation, Reflection, RetentionReport,
+    LessonExamples, LessonTier, LessonValidation, Reflection, RetentionReport, SkillRef,
+    SkillRollout,
 };
 pub use store::{MemoryRevisionEntry, MemoryRevisionHistory, MemoryStore};
 pub use types::{

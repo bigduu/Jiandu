@@ -461,3 +461,5 @@ fn withdrawal_survives_late_confirmation_across_pipes_and_restart() {
     assert_ne!(reopened["ok"]["generation"], *current);
     assert_eq!(&fresh.call("recall_lessons", recall)["ok"][0]["id"], id);
 }
+
+mod rollout;

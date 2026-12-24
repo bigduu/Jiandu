@@ -629,3 +629,234 @@ async fn pre_upgrade_alias_id_survives_migration_and_cannot_be_forked() {
         1
     );
 }
+
+async fn section_skill(store: &MemoryStore, content: &str) -> (Reflection, SkillRef) {
+    let experience = Experience {
+        content: content.to_owned(),
+        ..claim()
+    };
+    let row = store
+        .reflect_guarded(Section, "origin", experience)
+        .await
+        .unwrap();
+    store
+        .record_feedback_guarded(Section, &row.id, row.token(), "publish", Confirmed)
+        .await
+        .unwrap();
+    store
+        .set_lesson_examples(Section, &row.id, row.token(), examples("pad"))
+        .await
+        .unwrap();
+    for (n, kind) in ["positive", "positive", "negative", "negative", "regression"]
+        .into_iter()
+        .enumerate()
+    {
+        store
+            .record_lesson_check(Section, &row.id, row.token(), check(n, kind, true))
+            .await
+            .unwrap();
+    }
+    let skill = serde_json::from_value(json!({"id":row.id,"generation":row.token()})).unwrap();
+    (row, skill)
+}
+
+#[tokio::test]
+async fn rollout_erasure_retires_only_the_affected_lanes_and_never_reuses_a_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = MemoryStore::new(dir.path());
+    let project = ProjectId::parse("app").unwrap();
+    let section = SectionId::parse("team").unwrap();
+    let store = base.for_section(&project, &section);
+    let (original, stable) = section_skill(&store, "Preserve whitespace").await;
+    let (new, trial) = section_skill(&store, "Preserve leading spaces").await;
+    let assigned = store
+        .set_skill_rollout(
+            Section,
+            "team-1",
+            None,
+            Some(stable.clone()),
+            Some(trial.clone()),
+            1,
+        )
+        .await
+        .unwrap();
+    let separate = store
+        .set_skill_rollout(Section, "team-2", None, Some(stable.clone()), None, 0)
+        .await
+        .unwrap();
+    let another = store
+        .set_skill_rollout(Section, "team-3", None, Some(trial.clone()), None, 0)
+        .await
+        .unwrap();
+    for (other, scope) in [
+        (store.clone(), Project),
+        (
+            base.for_section(&project, &SectionId::parse("other").unwrap()),
+            Section,
+        ),
+        (
+            base.for_section(&ProjectId::parse("other").unwrap(), &section),
+            Section,
+        ),
+    ] {
+        assert_eq!(
+            other.skill_rollout(scope, "team-1").await.unwrap(),
+            SkillRollout::default()
+        );
+        assert!(
+            other
+                .set_skill_rollout(scope, "team-1", None, Some(stable.clone()), None, 0)
+                .await
+                .is_err()
+        );
+    }
+    let path = store
+        .resolver
+        .state_dir(Section, Some("app"))
+        .join("skill-rollouts.json");
+    let contents = fs::read_to_string(&path).await.unwrap();
+    for row in [&original, &new] {
+        assert!(contents.contains(&row.id));
+        assert!(!contents.contains(&row.experience.content));
+    }
+    assert!(
+        store
+            .forget_lesson_guarded(Section, &new.id, new.token())
+            .await
+            .unwrap()
+    );
+    assert!(!fs::read_to_string(&path).await.unwrap().contains(&new.id));
+    let restarted = MemoryStore::new(dir.path()).for_section(&project, &section);
+    let (replacement, _) = section_skill(&restarted, &new.experience.content).await;
+    assert_eq!(replacement.id, new.id);
+    assert_ne!(replacement.token(), new.token());
+    for (lane, previous) in [("team-1", assigned), ("team-3", another)] {
+        let current = restarted.skill_rollout(Section, lane).await.unwrap();
+        assert!(current.revision.is_some());
+        assert_ne!(current.revision, previous.revision);
+        assert_eq!(
+            current,
+            SkillRollout {
+                revision: current.revision.clone(),
+                ..Default::default()
+            }
+        );
+        assert!(
+            restarted
+                .set_skill_rollout(
+                    Section,
+                    lane,
+                    current.revision.as_deref(),
+                    Some(trial.clone()),
+                    None,
+                    0
+                )
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        restarted.skill_rollout(Section, "team-2").await.unwrap(),
+        separate
+    );
+}
+
+#[tokio::test]
+async fn corrupt_or_missing_trial_data_never_routes_to_stable() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = MemoryStore::new(dir.path()).for_section(
+        &ProjectId::parse("app").unwrap(),
+        &SectionId::parse("team").unwrap(),
+    );
+    let (_, stable) = section_skill(&store, "Preserve whitespace").await;
+    let (new, trial) = section_skill(&store, "Preserve leading spaces").await;
+    let staged = store
+        .set_skill_rollout(Section, "team", None, Some(stable), Some(trial), 30)
+        .await
+        .unwrap();
+    let path = store.examples_path(Section, Some("app"), &new.id);
+    fs::write(&path, "{").await.unwrap();
+    assert_eq!(
+        store
+            .skill_rollout(Section, "team")
+            .await
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    fs::remove_file(path).await.unwrap();
+    assert_eq!(
+        store.skill_rollout(Section, "team").await.unwrap(),
+        SkillRollout {
+            revision: staged.revision,
+            ..Default::default()
+        }
+    );
+
+    let path = store
+        .resolver
+        .state_dir(Section, Some("app"))
+        .join("skill-rollouts.json");
+    let data: serde_json::Value = serde_json::from_slice(&fs::read(&path).await.unwrap()).unwrap();
+    let mut partial = data.clone();
+    partial[0][1].as_object_mut().unwrap().remove("trial");
+    partial[0][1]["percent"] = json!(0);
+    for bad in [
+        partial,
+        json!([data[0], data[0]]),
+        json!([["team",{"revision":"abc","percent":0}]]),
+    ] {
+        fs::write(&path, bad.to_string()).await.unwrap();
+        assert_eq!(
+            store
+                .skill_rollout(Section, "team")
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            store
+                .set_skill_rollout(Section, "team", None, None, None, 0)
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(fs::read_to_string(&path).await.unwrap(), bad.to_string());
+    }
+}
+
+#[tokio::test]
+async fn rollout_capacity_preserves_tombstones_and_existing_lane_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = MemoryStore::new(dir.path()).for_section(
+        &ProjectId::parse("app").unwrap(),
+        &SectionId::parse("team").unwrap(),
+    );
+    let (_, skill) = section_skill(&store, "Preserve whitespace").await;
+    let first = store
+        .set_skill_rollout(Section, "team", None, Some(skill), None, 0)
+        .await
+        .unwrap();
+    for i in 1..128 {
+        store
+            .set_skill_rollout(Section, &format!("team{i:060}"), None, None, None, 0)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        store
+            .set_skill_rollout(Section, "extra", None, None, None, 0)
+            .await
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    let off = store
+        .set_skill_rollout(Section, "team", first.revision.as_deref(), None, None, 0)
+        .await
+        .unwrap();
+    assert_ne!(off.revision, first.revision);
+    assert_eq!(store.skill_rollout(Section, "team").await.unwrap(), off);
+}
