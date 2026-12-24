@@ -46,6 +46,8 @@ operations! {
     reflect_guarded(scope: MemoryScope, session: String, experience: Experience) => (scope, &session, experience),
     read_lesson(scope: MemoryScope, id: String) => (scope, &id),
     update_lesson_aliases(scope: MemoryScope, id: String, generation: String, triggers: Vec<String>) => (scope, &id, &generation, triggers),
+    set_lesson_examples(scope: MemoryScope, id: String, generation: String, examples: LessonExamples) => (scope, &id, &generation, examples),
+    preview_lesson(scope: MemoryScope, id: String, generation: String, query: String) => (scope, &id, &generation, &query),
     recall_lessons_guarded(scope: MemoryScope, query: String) => (scope, &query),
     record_feedback_guarded(scope: MemoryScope, id: String, generation: String, event: String, outcome: Feedback) => (scope, &id, &generation, &event, outcome),
     reflect(scope: MemoryScope, session: String, experience: Experience) => (scope, &session, experience),
@@ -100,7 +102,9 @@ async fn dispatch(base: &MemoryStore, frame: &[u8]) -> io::Result<Value> {
     };
     let args = request.args;
     match request.method.as_str() {
-        "learning_capabilities" if args == json!([]) => Ok(json!({"feedback_generation": 1})),
+        "learning_capabilities" if args == json!([]) => {
+            Ok(json!({"feedback_generation": 1, "lesson_applicability": 1}))
+        }
         "query_project_sources_read_only" => {
             let (query,): (String,) = serde_json::from_value(args).map_err(invalid)?;
             let project = request.project.ok_or_else(|| invalid("missing project"))?;
