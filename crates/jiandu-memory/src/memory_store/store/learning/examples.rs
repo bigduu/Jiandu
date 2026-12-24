@@ -1,7 +1,6 @@
 use super::*;
 use crate::memory_store::MAX_RETRIEVAL_TERM_CHARS;
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
-use tokio::io::AsyncReadExt;
 use validation::ValidationEvidence;
 
 type Examples = Vec<Vec<String>>;
@@ -11,7 +10,7 @@ type Examples = Vec<Vec<String>>;
 pub(super) struct Object<T>(pub T);
 
 impl<T> Object<T> {
-    fn read<'de, D: serde::Deserializer<'de>>(d: D) -> Result<T, D::Error>
+    pub(super) fn read<'de, D: serde::Deserializer<'de>>(d: D) -> Result<T, D::Error>
     where
         T: Deserialize<'de>,
     {
@@ -157,42 +156,46 @@ impl MemoryStore {
         id: &str,
         generation: &str,
     ) -> io::Result<Option<StoredExamples>> {
-        let stored = match fs::File::open(self.examples_path(scope, key, id)).await {
-            Ok(file) => {
-                // Allow all 192 escaped terms plus a full validation history.
-                const LIMIT: u64 = 256 * 1024;
-                let mut bytes = Vec::new();
-                file.take(LIMIT + 1).read_to_end(&mut bytes).await?;
-                if bytes.len() as u64 > LIMIT {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "oversized lesson examples",
-                    ));
-                }
-                Some(
-                    serde_json::from_slice::<Object<StoredExamples>>(&bytes)
-                        .map_err(|_| {
-                            io::Error::new(io::ErrorKind::InvalidData, "invalid lesson examples")
-                        })?
-                        .0,
-                )
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        let doc = self
-            .get_memory_at_locator(scope, key, id)
+        let stored = self.read_examples(scope, key, id, generation).await?;
+        self.active_kind(scope, key, id, generation)
             .await?
-            .ok_or_else(|| invalid("expected a confirmed lesson"))?;
+            .ok_or_else(|| invalid("inactive, unconfirmed or stale lesson"))?;
+        Ok(stored)
+    }
+
+    pub(super) async fn read_examples(
+        &self,
+        scope: MemoryScope,
+        key: Option<&str>,
+        id: &str,
+        generation: &str,
+    ) -> io::Result<Option<StoredExamples>> {
+        let stored: Option<Object<StoredExamples>> =
+            read_learning_state(self.examples_path(scope, key, id)).await?;
+        Ok(stored
+            .map(|Object(row)| row)
+            .filter(|row| row.generation == generation))
+    }
+
+    pub(super) async fn active_kind(
+        &self,
+        scope: MemoryScope,
+        key: Option<&str>,
+        id: &str,
+        generation: &str,
+    ) -> io::Result<Option<LearningKind>> {
+        let Some(doc) = self.get_memory_at_locator(scope, key, id).await? else {
+            return Ok(None);
+        };
         let evidence = Candidate::from_topic(&doc)?.evidence;
         if doc.frontmatter.status != DurableMemoryStatus::Active
             || !evidence.confirmed
             || evidence.generation().as_deref() != Some(generation)
             || evidence.strength(Utc::now()) <= MIN_STRENGTH
         {
-            return Err(invalid("inactive, unconfirmed or stale lesson"));
+            return Ok(None);
         }
-        Ok(stored.filter(|row| row.generation == generation))
+        Ok(Some(evidence.kind))
     }
 
     pub async fn set_lesson_examples(

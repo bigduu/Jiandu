@@ -59,6 +59,8 @@ operations! {
     update_lesson_aliases(scope: MemoryScope, id: String, generation: String, triggers: Vec<String>) => (scope, &id, &generation, triggers),
     set_lesson_examples(scope: MemoryScope, id: String, generation: String, examples: LessonExamples) => (scope, &id, &generation, examples),
     preview_lesson(scope: MemoryScope, id: String, generation: String, query: String) => (scope, &id, &generation, &query),
+    skill_rollout(scope: String, lane: String) => (validation_scope(&scope)?, &lane),
+    set_skill_rollout(scope: String, lane: String, expected: Option<String>, stable: Option<SkillRef>, trial: Option<SkillRef>, percent: u8) => (validation_scope(&scope)?, &lane, expected.as_deref(), stable, trial, percent),
     lesson_validation(scope: String, id: String, generation: String) => (validation_scope(&scope)?, &id, &generation),
     record_lesson_check(scope: String, id: String, generation: String, check: LessonCheck) => (validation_scope(&scope)?, &id, &generation, check),
     recall_lessons_guarded(scope: MemoryScope, query: String) => (scope, &query),
@@ -120,7 +122,12 @@ async fn dispatch(base: &MemoryStore, frame: &[u8]) -> io::Result<Value> {
     match request.method.as_str() {
         "learning_capabilities" => {
             let _: [Value; 0] = serde_json::from_str(args).map_err(invalid)?;
-            Ok(json!({"feedback_generation": 1, "lesson_applicability": 1, "lesson_validation": 1}))
+            Ok(json!({
+                "feedback_generation": 1,
+                "lesson_applicability": 1,
+                "lesson_validation": 1,
+                "skill_rollout": 1,
+            }))
         }
         "query_project_sources_read_only" => {
             let (query,): (String,) = serde_json::from_str(args).map_err(invalid)?;

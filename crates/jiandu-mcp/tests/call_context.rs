@@ -661,12 +661,17 @@ fn section_context_switches_without_moving_or_sharing_memory() {
 }
 
 #[test]
-fn model_tools_cannot_grade_lessons() {
+fn model_tools_cannot_grade_or_roll_out_lessons() {
     let directory = tempfile::tempdir().unwrap();
     let mut client = StdioClient::start(directory.path(), &["--project-id", "app"]);
     let tools = client.submit("tools/list", json!({}));
     let advertised = client.receive(tools).to_string();
-    for action in ["record_lesson_check", "lesson_validation"] {
+    for action in [
+        "record_lesson_check",
+        "lesson_validation",
+        "skill_rollout",
+        "set_skill_rollout",
+    ] {
         assert!(!advertised.contains(action));
         let response = client.call(json!({"action":action, "scope":"project"}), None);
         assert_eq!(response["isError"], true, "{response}");

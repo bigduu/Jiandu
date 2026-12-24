@@ -137,6 +137,48 @@ at capacity, removes the matching pass and freezes the grade at `blocked`.
 Alias edits and example retries preserve the grade. A new generation
 requires new examples and checks. Forgetting the lesson removes both.
 
+## Scoped Skill rollouts
+
+Require `ok.skill_rollout == 1` on the current host-v1 pipe. Keep rollout
+policy and authorization in the trusted host. A lane names one procedure
+family within a project or section. Use 1 to 64 lowercase ASCII letters,
+digits, hyphens or underscores. Never use a query or session ID as a lane.
+
+| host-v1 method | Positional arguments | Result under `ok` |
+| --- | --- | --- |
+| `skill_rollout` | scope, lane | Effective assignment |
+| `set_skill_rollout` | scope, lane, expected revision, stable, trial, percent | Saved assignment |
+
+A new lane returns the following assignment.
+
+```json
+{"revision":null,"stable":null,"trial":null,"percent":0}
+```
+
+Send the revision you read, including `null` for a new lane. Jiandu rejects
+stale writes. A change issues a new opaque revision. An identical write
+with the current revision keeps it. Disable a lane with two null references
+and zero percent. Disabled lanes retain their revision. Each scope holds
+up to 128 lanes, including disabled lanes.
+
+For each version, send exactly `{"id":"…","generation":"…"}` from the
+authorized decision. Each reference must identify an active, explicitly
+confirmed `procedure` with current examples and a `skill_ready` grade.
+A trial requires a stable version with a different ID and an integer
+percentage of 1 to 100. Without a trial, send zero. Promote a trial by
+assigning it as stable with a fresh host decision.
+
+Every read checks the current evidence. A `blocked` trial returns only
+the eligible stable version and zero percent. An ineligible stable version
+or any other loss of trial eligibility withholds both versions. The revision
+tracks the saved assignment, so compare the whole response before using
+a preview. Forgetting either lesson clears both references and changes
+the revision in every affected lane.
+
+Check current user intent and applicability before previewing the selected
+version. On veto, uncertainty, an error or a missing capability, withhold
+the preview. Jiandu never installs a Skill or sends rollout traffic itself.
+
 ## Installed executable and shared data
 
 The Bamboo installer places the executable at an absolute package-owned path:
