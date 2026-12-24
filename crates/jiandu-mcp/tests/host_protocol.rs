@@ -168,11 +168,17 @@ fn validation_counts_independent_checks_and_failure_survives_restart() {
         host.call("lesson_validation", read.clone()),
         grade("skill_ready", 2, 2, 1)
     );
-    let blocked = grade("blocked", 1, 2, 1);
     assert_eq!(
         host.call("record_lesson_check", check(1, "positive", false)),
-        blocked
+        grade("blocked", 1, 2, 1)
     );
+    let blocked = grade("blocked", 1, 1, 1);
+    for _ in 0..2 {
+        assert_eq!(
+            host.call("record_lesson_check", check(2, "negative", false)),
+            blocked
+        );
+    }
     drop(host);
     let mut host = Host::start(root.path());
     assert_eq!(
@@ -260,6 +266,12 @@ fn lesson_examples_are_private_and_bound_to_the_confirmed_decision() {
     assert_eq!(active["ok"]["status"], "active");
     let query = "import missing fields";
     assert_eq!(host.call("preview_lesson", preview(query))["ok"], "unknown");
+    for side in ["positive", "negative"] {
+        let request = format!(
+            r#"{{"method":"set_lesson_examples","project":"app","args":["project",{id},{generation},{{"{side}":[],"positive":[["import"]],"negative":[["font"]]}}]}}"#
+        );
+        assert_eq!(host.raw(&request)["kind"], "InvalidInput");
+    }
     for malformed in [
         json!([[["import"]], [["font"]]]),
         json!({"positive":[["import"]]}),

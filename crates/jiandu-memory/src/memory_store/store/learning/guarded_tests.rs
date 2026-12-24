@@ -268,8 +268,21 @@ async fn legacy_examples_start_ungraded_and_invalid_history_fails_closed() {
     fs::write(&path, state.to_string()).await.unwrap();
     let read = || store.lesson_validation(Project, &row.id, row.token());
     assert_eq!(read().await.unwrap().tier, LessonTier::Candidate);
+    let tuple = json!([row.token(), state["examples"]]);
+    fs::write(&path, tuple.to_string()).await.unwrap();
+    assert_eq!(read().await.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    for side in ["positive", "negative"] {
+        let duplicate = state.to_string().replace(
+            &format!(r#""{side}":"#),
+            &format!(r#""{side}":[],"{side}":"#),
+        );
+        fs::write(&path, duplicate).await.unwrap();
+        assert_eq!(read().await.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
     let case = json!({"case_id":"a".repeat(64), "kind":"positive"});
     for invalid in [
+        json!([[case], false]),
+        json!({"passes":[[case["case_id"], "positive"]], "blocked":false}),
         json!({"passes":[case, case], "blocked":false}),
         json!({"passes":[], "blocked":false, "tier":"skill_ready"}),
         json!({"passes":[]}),
