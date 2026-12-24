@@ -1,5 +1,6 @@
 //! Private host checks are independent of lesson feedback, promotion and recall.
 use super::*;
+use examples::Object;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", try_from = "String")]
@@ -57,7 +58,10 @@ pub(super) struct ValidationEvidence {
 }
 
 fn distinct_passes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Case>, D::Error> {
-    let passes = Vec::<Case>::deserialize(d)?;
+    let passes: Vec<_> = Vec::<Object<Case>>::deserialize(d)?
+        .into_iter()
+        .map(|Object(case)| case)
+        .collect();
     let mut seen = HashSet::new();
     if passes.len() > EVIDENCE_LIMIT || passes.iter().any(|case| !seen.insert(&case.case_id)) {
         return Err(serde::de::Error::custom("invalid lesson check history"));
@@ -84,27 +88,27 @@ pub struct LessonValidation {
 
 impl ValidationEvidence {
     fn record(&mut self, check: LessonCheck) -> io::Result<bool> {
-        if self.blocked {
-            return Ok(false);
-        }
         // A failed replay must still revoke readiness at the pass limit.
         if !check.passed {
+            let before = self.passes.len();
             self.passes
                 .retain(|case| case.case_id != check.case.case_id);
+            let changed = !self.blocked || before != self.passes.len();
             self.blocked = true;
-        } else {
-            if self
+            return Ok(changed);
+        }
+        if self.blocked
+            || self
                 .passes
                 .iter()
                 .any(|case| case.case_id == check.case.case_id)
-            {
-                return Ok(false);
-            }
-            if self.passes.len() >= EVIDENCE_LIMIT {
-                return Err(invalid("lesson check limit reached"));
-            }
-            self.passes.push(check.case);
+        {
+            return Ok(false);
         }
+        if self.passes.len() >= EVIDENCE_LIMIT {
+            return Err(invalid("lesson check limit reached"));
+        }
+        self.passes.push(check.case);
         Ok(true)
     }
 
