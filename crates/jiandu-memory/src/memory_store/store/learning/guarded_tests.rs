@@ -1,7 +1,8 @@
 use super::*;
 use DurableMemoryStatus::{Active, Contradicted, Stale};
 use Feedback::{Confirmed, Corrected, Failed, Verified};
-use MemoryScope::Global;
+use MemoryScope::{Global, Project, Section, Session};
+use serde_json::json;
 
 fn claim() -> Experience {
     Experience {
@@ -15,6 +16,132 @@ fn claim() -> Experience {
 impl Reflection {
     fn token(&self) -> &str {
         self.generation.as_deref().unwrap()
+    }
+}
+
+fn examples(subject: &str) -> LessonExamples {
+    serde_json::from_value(json!({
+        "positive": [[subject, "answer"], ["答案", "填充"]],
+        "negative": [["label"], ["标签"]]
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn examples_require_exact_scope_generation_and_explicit_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = MemoryStore::new(dir.path());
+    let project = ProjectId::parse("app").unwrap();
+    let section = SectionId::parse("team").unwrap();
+    let store = base.for_section(&project, &section);
+    let row = store.reflect_guarded(Section, "s", claim()).await.unwrap();
+    let id = &row.id;
+    for event in ["one", "two"] {
+        store
+            .record_feedback_guarded(Section, id, row.token(), event, Verified)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        store.read_lesson(Section, id).await.unwrap().status,
+        Some(Active)
+    );
+    assert!(
+        store
+            .set_lesson_examples(Section, id, row.token(), examples("pad"))
+            .await
+            .is_err()
+    );
+    store
+        .record_feedback_guarded(Section, id, row.token(), "user", Confirmed)
+        .await
+        .unwrap();
+    for (other, scope, token) in [
+        (store.clone(), Section, "wrong"),
+        (store.clone(), Project, row.token()),
+        (store.clone(), Global, row.token()),
+        (store.clone(), Session, row.token()),
+        (base.for_project(&project), Section, row.token()),
+        (
+            base.for_section(&project, &SectionId::parse("other").unwrap()),
+            Section,
+            row.token(),
+        ),
+        (
+            base.for_section(&ProjectId::parse("other").unwrap(), &section),
+            Section,
+            row.token(),
+        ),
+    ] {
+        assert!(
+            other
+                .set_lesson_examples(scope, id, token, examples("pad"))
+                .await
+                .is_err()
+        );
+        assert!(
+            other
+                .preview_lesson(scope, id, token, "pad answer")
+                .await
+                .is_err()
+        );
+    }
+    let other = MemoryStore::new(dir.path()).for_section(&project, &section);
+    let (pad, trim) = tokio::join!(
+        store.set_lesson_examples(Section, id, row.token(), examples("pad")),
+        other.set_lesson_examples(Section, id, row.token(), examples("trim"))
+    );
+    assert_ne!(pad.is_ok(), trim.is_ok());
+    let winner = if pad.is_ok() { "pad" } else { "trim" };
+    let query = format!("ANSWER, {winner}!");
+    assert_eq!(
+        store
+            .preview_lesson(Section, id, row.token(), &query)
+            .await
+            .unwrap(),
+        LessonApplicability::Applicable
+    );
+    let path = store.examples_path(Section, Some("app"), id);
+    assert!(path.exists());
+    assert!(!fs::read_to_string(&path).await.unwrap().contains(&query));
+    store
+        .maintain_at(Section, Utc::now() + Duration::days(2000))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .preview_lesson(Section, id, row.token(), &query)
+            .await
+            .is_err()
+    );
+    let retired = store.read_lesson(Section, id).await.unwrap();
+    assert!(
+        store
+            .forget_lesson_guarded(Section, id, retired.token())
+            .await
+            .unwrap()
+    );
+    assert!(!path.exists());
+}
+
+#[test]
+fn malformed_or_oversized_examples_never_authorize_a_partial_match() {
+    for invalid in [
+        json!([]),
+        json!([[]]),
+        json!([[""]]),
+        json!([[" "]]),
+        json!([[" pad"]]),
+        json!([["a\nb"]]),
+        json!([["界".repeat(97)]]),
+        json!([vec!["pad"; 9]]),
+        json!(vec![vec!["pad"]; 13]),
+    ] {
+        for side in ["positive", "negative"] {
+            let mut input = json!({"positive":[["answer"]], "negative":[["label"]]});
+            input[side] = invalid.clone();
+            assert!(serde_json::from_value::<LessonExamples>(input).is_err());
+        }
     }
 }
 

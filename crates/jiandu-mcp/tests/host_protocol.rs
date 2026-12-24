@@ -89,6 +89,153 @@ impl Drop for Host {
 }
 
 #[test]
+fn lesson_examples_are_private_and_bound_to_the_confirmed_decision() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = Host::start(root.path());
+    let capabilities = host.call("learning_capabilities", json!([]));
+    assert_eq!(capabilities["ok"]["lesson_applicability"], 1);
+    let proposal = host.call(
+        "reflect_guarded",
+        json!(["project", "s1", {
+            "kind":"lesson", "title":"Data import", "content":"Check for absent columns",
+            "triggers":["import"]
+        }]),
+    );
+    let id = &proposal["ok"]["id"];
+    let generation = &proposal["ok"]["generation"];
+    let examples = json!(["project", id, generation, {
+        "positive":[["import","missing"], ["导入","缺少"]], "negative":[["font"],["字号"]]
+    }]);
+    let preview = |query: &str| json!(["project", id, generation, query]);
+    assert_eq!(
+        host.call("set_lesson_examples", examples.clone())["kind"],
+        "InvalidInput"
+    );
+    let active = host.call(
+        "record_feedback_guarded",
+        json!(["project", id, generation, "publish", "confirmed"]),
+    );
+    assert_eq!(active["ok"]["status"], "active");
+    let query = "import missing fields";
+    assert_eq!(host.call("preview_lesson", preview(query))["ok"], "unknown");
+    for malformed in [
+        json!([[["import"]], [["font"]]]),
+        json!({"positive":[["import"]]}),
+        json!({"positive":[["import"]], "negative":[["font"]], "other":[]}),
+    ] {
+        assert_eq!(
+            host.call(
+                "set_lesson_examples",
+                json!(["project", id, generation, malformed])
+            )["kind"],
+            "InvalidInput"
+        );
+    }
+    let before = host.call("get_memory", json!([id, "app"]));
+    assert_eq!(&before["ok"]["frontmatter"]["id"], id);
+    let recalled = host.call("recall_lessons_guarded", json!(["project", query]));
+    assert_eq!(&recalled["ok"][0]["generation"], generation);
+    assert_eq!(
+        host.call("set_lesson_examples", examples.clone())["ok"],
+        true
+    );
+    drop(host);
+
+    let mut fresh = Host::start(root.path());
+    assert_eq!(
+        fresh.call("set_lesson_examples", examples.clone())["ok"],
+        true
+    );
+    let mut conflicting = examples.clone();
+    conflicting[3]["negative"] = json!([["size"]]);
+    assert_eq!(
+        fresh.call("set_lesson_examples", conflicting)["kind"],
+        "InvalidInput"
+    );
+    for (text, result) in [
+        (query, "applicable"),
+        ("导入文件缺少字段", "applicable"),
+        ("请IMPORT缺少 missing", "applicable"),
+        ("FONT import missing fields", "excluded"),
+        ("font", "excluded"),
+        ("导入文件缺少字号", "excluded"),
+        ("important missing fields", "unknown"),
+        ("reimport missing fields", "unknown"),
+        ("import missing_field", "unknown"),
+        ("import fields", "unknown"),
+        ("import 缺少", "unknown"),
+    ] {
+        assert_eq!(fresh.call("preview_lesson", preview(text))["ok"], result);
+    }
+    let boundary = format!("{query} {}", "界".repeat(511 - query.len()));
+    assert_eq!(
+        fresh.call("preview_lesson", preview(&boundary))["ok"],
+        "applicable"
+    );
+    assert_eq!(
+        fresh.call("preview_lesson", preview(&(boundary + " ")))["kind"],
+        "InvalidInput"
+    );
+    assert_eq!(fresh.call("get_memory", json!([id, "app"])), before);
+    assert_eq!(
+        fresh.call("recall_lessons_guarded", json!(["project", query])),
+        recalled
+    );
+    assert_eq!(fresh.call("read_lesson", json!(["project", id])), active);
+    assert_eq!(
+        fresh.call("recall_lessons", json!(["project", "font"]))["ok"],
+        json!([])
+    );
+    let withdrawn = fresh.call(
+        "record_feedback_guarded",
+        json!(["project", id, generation, "withdraw", "corrected"]),
+    );
+    assert_eq!(withdrawn["ok"]["status"], "contradicted");
+    assert_eq!(
+        fresh.call("preview_lesson", preview(query))["kind"],
+        "InvalidInput"
+    );
+    assert_eq!(
+        fresh.call("set_lesson_examples", examples)["kind"],
+        "InvalidInput"
+    );
+    let reopened = fresh.call(
+        "record_feedback_guarded",
+        json!([
+            "project",
+            id,
+            withdrawn["ok"]["generation"],
+            "review",
+            "confirmed"
+        ]),
+    );
+    let new_token = &reopened["ok"]["generation"];
+    assert_ne!(new_token, generation);
+    assert_eq!(
+        fresh.call("preview_lesson", json!(["project", id, new_token, query]))["ok"],
+        "unknown"
+    );
+    let replacement = json!({"positive":[["import", "a*b"]], "negative":[["font"]]});
+    assert_eq!(
+        fresh.call(
+            "set_lesson_examples",
+            json!(["project", id, new_token, replacement])
+        )["ok"],
+        true
+    );
+    for (text, result) in [
+        ("import a*b", "applicable"),
+        ("import axb", "unknown"),
+        (query, "unknown"),
+    ] {
+        assert_eq!(
+            fresh.call("preview_lesson", json!(["project", id, new_token, text]))["ok"],
+            result
+        );
+    }
+}
+
+#[test]
 fn withdrawal_survives_late_confirmation_across_pipes_and_restart() {
     let dir = tempfile::tempdir().unwrap();
     let mut first = Host::start(dir.path());

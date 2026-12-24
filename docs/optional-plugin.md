@@ -29,7 +29,8 @@ consumer. A bundle checksum alone does not satisfy that trust policy.
 ## Guarded lesson feedback
 
 The trusted host probes `learning_capabilities` with `[]` on each new pipe.
-Require `{"ok":{"feedback_generation":1}}` before relying on guarded feedback.
+Require `ok.feedback_generation == 1` before relying on guarded feedback.
+Ignore additional capability fields.
 An unsupported operation means this host cannot provide the guarantee.
 Disable asynchronous feedback for that pipe. Never replay a guarded operation
 through the legacy method.
@@ -61,6 +62,39 @@ withdraw the old lesson with `corrected`, then propose the revised body
 separately. If the proposal fails, the old advice stays withdrawn. An unrelated
 proposal never implicitly withdraws another lesson. Erasure and expiry
 discard the old generation even if the same claim is proposed again.
+
+## Lesson preview
+
+Require `ok.lesson_applicability == 1` for both preview methods. Only a trusted
+host can attach examples to a confirmed, active, guarded lesson. Use the
+observed project or section scope, ID and generation. Keep examples and
+preview results out of model requests. Preview never activates advice.
+
+| host-v1 method | Positional arguments | Result under `ok` |
+| --- | --- | --- |
+| `set_lesson_examples` | scope, id, generation, examples | `true` |
+| `preview_lesson` | scope, id, generation, query | `applicable`, `excluded` or `unknown` |
+
+For example, pair an import problem with a typography exception.
+
+```json
+{"positive":[["import","missing"],["导入","缺少"]],"negative":[["font"],["字号"]]}
+```
+
+Each side requires 1 to 12 examples. Each example requires 1 to 8 literal
+terms of 1 to 96 characters each. Omit control characters and surrounding
+whitespace. Queries can contain up to 512 characters. Oversized inputs fail.
+
+All terms in one example must match, in any order. ASCII letters ignore case.
+ASCII letters, digits and underscores form words. Chinese terms match substrings.
+Any matching negative example wins. Without a pair or a positive match, the
+result is `unknown`. Treat errors as unavailable and never apply a preview.
+
+The first write fixes the pair for that generation. Retry with identical
+examples. Jiandu stores one pair per lesson in local scope state, outside
+the topic and indexes. A new generation ignores the old pair. Assigning a
+new pair replaces the old one. Forgetting the lesson removes the pair.
+Jiandu does not store preview queries.
 
 ## Installed executable and shared data
 

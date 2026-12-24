@@ -29,7 +29,8 @@ pub use recall::{
     recall_candidates_from_lexical_index, select_relevant_memories, shortlist_relevant_memories,
 };
 pub use store::learning::{
-    Experience, Feedback, LearningEvidence, LearningKind, Lesson, Reflection, RetentionReport,
+    Experience, Feedback, LearningEvidence, LearningKind, Lesson, LessonApplicability,
+    LessonExamples, Reflection, RetentionReport,
 };
 pub use store::{MemoryRevisionEntry, MemoryRevisionHistory, MemoryStore};
 pub use types::{

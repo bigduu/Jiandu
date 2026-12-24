@@ -1,7 +1,9 @@
 //! Session notes remain working memory. Reflections live outside the indexes
 //! until a host supplies evidence. Once promoted, the Markdown topic is the
 //! only authority. Neither access logs nor model confidence are evidence.
+mod examples;
 mod guarded;
+pub use examples::{LessonApplicability, LessonExamples};
 #[cfg(test)]
 mod guarded_tests;
 use super::*;
@@ -759,6 +761,12 @@ impl MemoryStore {
         let Some(topic) = topic else {
             return Ok(removed);
         };
+        if matches!(scope, MemoryScope::Project | MemoryScope::Section) {
+            let examples = self.examples_path(scope, key, id);
+            if fs::try_exists(&examples).await? {
+                fs::remove_file(examples).await?;
+            }
+        }
         let revisions = self
             .resolver
             .scope_root(scope, key)
