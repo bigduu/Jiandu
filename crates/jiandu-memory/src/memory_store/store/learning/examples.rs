@@ -1,13 +1,60 @@
 use super::*;
 use crate::memory_store::MAX_RETRIEVAL_TERM_CHARS;
+use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+use tokio::io::AsyncReadExt;
+use validation::ValidationEvidence;
 
 type Examples = Vec<Vec<String>>;
 
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
-#[serde(try_from = "BTreeMap<String, Examples>")]
+// Derived structs also accept positional arrays. Require a map and pass its
+// entries directly to Serde so duplicate fields remain visible.
+pub(super) struct Object<T>(pub T);
+
+impl<T> Object<T> {
+    fn read<'de, D: serde::Deserializer<'de>>(d: D) -> Result<T, D::Error>
+    where
+        T: Deserialize<'de>,
+    {
+        Self::deserialize(d).map(|object| object.0)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct MapOnly<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for MapOnly<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a lesson data object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        d.deserialize_map(MapOnly(std::marker::PhantomData))
+    }
+}
+
+#[derive(Serialize, PartialEq, Eq)]
 pub struct LessonExamples {
     positive: Examples,
     negative: Examples,
+}
+
+impl<'de> Deserialize<'de> for LessonExamples {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            positive: Examples,
+            negative: Examples,
+        }
+        let Fields { positive, negative } = Object::read(d)?;
+        Self::new(positive, negative).map_err(serde::de::Error::custom)
+    }
 }
 
 impl TryFrom<BTreeMap<String, Examples>> for LessonExamples {
@@ -23,6 +70,12 @@ impl TryFrom<BTreeMap<String, Examples>> for LessonExamples {
         let negative = input
             .remove("negative")
             .ok_or("missing negative examples")?;
+        Self::new(positive, negative)
+    }
+}
+
+impl LessonExamples {
+    fn new(positive: Examples, negative: Examples) -> Result<Self, &'static str> {
         let valid_term = |term: &String| {
             !term.is_empty()
                 && term.trim() == term
@@ -45,9 +98,12 @@ impl TryFrom<BTreeMap<String, Examples>> for LessonExamples {
 }
 
 #[derive(Serialize, Deserialize)]
-struct StoredExamples {
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredExamples {
     generation: String,
     examples: LessonExamples,
+    #[serde(default, deserialize_with = "Object::read")]
+    pub(super) validation: ValidationEvidence,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -94,21 +150,36 @@ impl MemoryStore {
             .join(format!("{id}.json"))
     }
 
-    async fn current_examples(
+    pub(super) async fn current_examples(
         &self,
         scope: MemoryScope,
         key: Option<&str>,
         id: &str,
         generation: &str,
-    ) -> io::Result<Option<LessonExamples>> {
-        let stored =
-            match fs::read(self.examples_path(scope, key, id)).await {
-                Ok(bytes) => Some(serde_json::from_slice::<StoredExamples>(&bytes).map_err(
-                    |_| io::Error::new(io::ErrorKind::InvalidData, "invalid lesson examples"),
-                )?),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(e) => return Err(e),
-            };
+    ) -> io::Result<Option<StoredExamples>> {
+        let stored = match fs::File::open(self.examples_path(scope, key, id)).await {
+            Ok(file) => {
+                // Allow all 192 escaped terms plus a full validation history.
+                const LIMIT: u64 = 256 * 1024;
+                let mut bytes = Vec::new();
+                file.take(LIMIT + 1).read_to_end(&mut bytes).await?;
+                if bytes.len() as u64 > LIMIT {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "oversized lesson examples",
+                    ));
+                }
+                Some(
+                    serde_json::from_slice::<Object<StoredExamples>>(&bytes)
+                        .map_err(|_| {
+                            io::Error::new(io::ErrorKind::InvalidData, "invalid lesson examples")
+                        })?
+                        .0,
+                )
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
         let doc = self
             .get_memory_at_locator(scope, key, id)
             .await?
@@ -121,9 +192,7 @@ impl MemoryStore {
         {
             return Err(invalid("inactive, unconfirmed or stale lesson"));
         }
-        Ok(stored
-            .filter(|row| row.generation == generation)
-            .map(|row| row.examples))
+        Ok(stored.filter(|row| row.generation == generation))
     }
 
     pub async fn set_lesson_examples(
@@ -137,7 +206,7 @@ impl MemoryStore {
         let id = validate_memory_id(id)?;
         let _guard = self.acquire_scope_write_guard(scope, key).await?;
         if let Some(current) = self.current_examples(scope, key, id, generation).await? {
-            if current != examples {
+            if current.examples != examples {
                 return Err(invalid("lesson examples already assigned"));
             }
         } else {
@@ -146,6 +215,7 @@ impl MemoryStore {
                 &StoredExamples {
                     generation: generation.to_owned(),
                     examples,
+                    validation: ValidationEvidence::default(),
                 },
             )
             .await?;
@@ -168,12 +238,12 @@ impl MemoryStore {
         Ok(self
             .current_examples(scope, key, id, generation)
             .await?
-            .map_or(LessonApplicability::Unknown, |examples| {
-                examples.classify(query)
+            .map_or(LessonApplicability::Unknown, |row| {
+                row.examples.classify(query)
             }))
     }
 
-    fn examples_key(&self, scope: MemoryScope) -> io::Result<Option<&str>> {
+    pub(super) fn examples_key(&self, scope: MemoryScope) -> io::Result<Option<&str>> {
         if !matches!(scope, MemoryScope::Project | MemoryScope::Section) {
             return Err(invalid("lesson examples require project or section scope"));
         }

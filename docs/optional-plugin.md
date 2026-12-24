@@ -96,6 +96,47 @@ the topic and indexes. A new generation ignores the old pair. Assigning a
 new pair replaces the old one. Forgetting the lesson removes the pair.
 Jiandu does not store preview queries.
 
+## Lesson validation
+
+Require `ok.lesson_validation == 1` on the current host-v1 pipe. Both methods
+require an active, explicitly confirmed project or section lesson with
+examples assigned to the current generation. Only trusted hosts can call
+these methods. On any error or missing capability, withhold the Skill preview.
+
+| host-v1 method | Positional arguments | Result under `ok` |
+| --- | --- | --- |
+| `lesson_validation` | scope, id, generation | Current grade |
+| `record_lesson_check` | scope, id, generation, check | Grade after this check |
+
+The host selects independent cases, runs trusted checks and supplies the
+verdict. Never accept a verdict or command from the model. Hash the stable
+case input with SHA-256. Exclude the run ID, kind and verdict from the input.
+Send the digest as 64 lowercase hex digits.
+
+```json
+{"case_id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","kind":"positive","passed":true}
+```
+
+A `positive` check requires correct output with the lesson applied. A
+`negative` check requires correct output without applying it. A `regression`
+check must reproduce the original defect, verify the fix and preserve the
+controls. A case can count in only one category. Replays add no evidence.
+
+```json
+{"tier":"skill_ready","positive":2,"negative":2,"regression":1}
+```
+
+The grade starts at `candidate`. One pass of each kind earns `verified`.
+Two positive passes, two negative passes and one regression pass earn
+`skill_ready`. Read the current grade again before previewing a Skill.
+Validation never installs a Skill or changes ordinary lesson recall.
+
+Jiandu stores up to 256 distinct passing digests and their kinds with the
+private examples. It rejects further distinct passes. Any failure, even
+at capacity, removes the matching pass and freezes the grade at `blocked`.
+Alias edits and example retries preserve the grade. A new generation
+requires new examples and checks. Forgetting the lesson removes both.
+
 ## Installed executable and shared data
 
 The Bamboo installer places the executable at an absolute package-owned path:

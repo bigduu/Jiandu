@@ -3,7 +3,9 @@
 //! only authority. Neither access logs nor model confidence are evidence.
 mod examples;
 mod guarded;
+mod validation;
 pub use examples::{LessonApplicability, LessonExamples};
+pub use validation::{LessonCheck, LessonTier, LessonValidation};
 #[cfg(test)]
 mod guarded_tests;
 use super::*;
