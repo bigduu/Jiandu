@@ -15,11 +15,22 @@ const MAX_FRAME: u64 = 32 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
+struct Request<'a> {
     project: Option<ProjectId>,
     section: Option<SectionId>,
     method: String,
-    args: Value,
+    // Decode directly into the method's tuple so duplicate check fields
+    // cannot silently replace a failure with a pass.
+    #[serde(borrow)]
+    args: &'a serde_json::value::RawValue,
+}
+
+fn validation_scope(scope: &str) -> io::Result<MemoryScope> {
+    match scope {
+        "project" => Ok(MemoryScope::Project),
+        "section" => Ok(MemoryScope::Section),
+        _ => Err(invalid("expected a project or section scope")),
+    }
 }
 
 fn invalid(message: impl ToString) -> io::Error {
@@ -30,10 +41,10 @@ fn invalid(message: impl ToString) -> io::Error {
 // JSON array. Decode the complete tuple before starting any mutation.
 macro_rules! operations {
     ($($name:ident($($arg:ident: $ty:ty),+) => ($($expr:expr),+)),+ $(,)?) => {
-        async fn invoke(store: &MemoryStore, method: &str, args: Value) -> io::Result<Value> {
+        async fn invoke(store: &MemoryStore, method: &str, args: &str) -> io::Result<Value> {
             match method {
                 $(stringify!($name) => {
-                    let ($($arg,)+): ($($ty,)+) = serde_json::from_value(args).map_err(invalid)?;
+                    let ($($arg,)+): ($($ty,)+) = serde_json::from_str(args).map_err(invalid)?;
                     Ok(serde_json::to_value(store.$name($($expr),+).await?)?)
                 },)+
                 _ => Err(invalid("unsupported host-v1 operation")),
@@ -48,6 +59,8 @@ operations! {
     update_lesson_aliases(scope: MemoryScope, id: String, generation: String, triggers: Vec<String>) => (scope, &id, &generation, triggers),
     set_lesson_examples(scope: MemoryScope, id: String, generation: String, examples: LessonExamples) => (scope, &id, &generation, examples),
     preview_lesson(scope: MemoryScope, id: String, generation: String, query: String) => (scope, &id, &generation, &query),
+    lesson_validation(scope: String, id: String, generation: String) => (validation_scope(&scope)?, &id, &generation),
+    record_lesson_check(scope: String, id: String, generation: String, check: LessonCheck) => (validation_scope(&scope)?, &id, &generation, check),
     recall_lessons_guarded(scope: MemoryScope, query: String) => (scope, &query),
     record_feedback_guarded(scope: MemoryScope, id: String, generation: String, event: String, outcome: Feedback) => (scope, &id, &generation, &event, outcome),
     reflect(scope: MemoryScope, session: String, experience: Experience) => (scope, &session, experience),
@@ -93,6 +106,9 @@ operations! {
 }
 
 async fn dispatch(base: &MemoryStore, frame: &[u8]) -> io::Result<Value> {
+    if !frame.trim_ascii_start().starts_with(b"{") {
+        return Err(invalid("expected a host-v1 request object"));
+    }
     let request: Request = serde_json::from_slice(frame).map_err(invalid)?;
     let store = match (&request.project, &request.section) {
         (Some(project), Some(section)) => base.for_section(project, section),
@@ -100,13 +116,14 @@ async fn dispatch(base: &MemoryStore, frame: &[u8]) -> io::Result<Value> {
         (None, None) => base.clone(),
         (None, Some(_)) => return Err(invalid("section requires project")),
     };
-    let args = request.args;
+    let args = request.args.get();
     match request.method.as_str() {
-        "learning_capabilities" if args == json!([]) => {
-            Ok(json!({"feedback_generation": 1, "lesson_applicability": 1}))
+        "learning_capabilities" => {
+            let _: [Value; 0] = serde_json::from_str(args).map_err(invalid)?;
+            Ok(json!({"feedback_generation": 1, "lesson_applicability": 1, "lesson_validation": 1}))
         }
         "query_project_sources_read_only" => {
-            let (query,): (String,) = serde_json::from_value(args).map_err(invalid)?;
+            let (query,): (String,) = serde_json::from_str(args).map_err(invalid)?;
             let project = request.project.ok_or_else(|| invalid("missing project"))?;
             Ok(serde_json::to_value(
                 base.for_project(&project)
@@ -115,7 +132,7 @@ async fn dispatch(base: &MemoryStore, frame: &[u8]) -> io::Result<Value> {
             )?)
         }
         "read_project_source_read_only" => {
-            let (id, version): (String, String) = serde_json::from_value(args).map_err(invalid)?;
+            let (id, version): (String, String) = serde_json::from_str(args).map_err(invalid)?;
             let project = request.project.ok_or_else(|| invalid("missing project"))?;
             let reference = ProjectMemoryRef::new(project.clone(), id, version)?;
             Ok(serde_json::to_value(
@@ -126,7 +143,7 @@ async fn dispatch(base: &MemoryStore, frame: &[u8]) -> io::Result<Value> {
         }
         "shortlist_scoped" => {
             let (key, query, mut options): (Option<String>, String, MemoryRecallOptions) =
-                serde_json::from_value(args).map_err(invalid)?;
+                serde_json::from_str(args).map_err(invalid)?;
             let fallback = options.include_global_fallback;
             options.include_global_fallback = false;
             let mut hits =

@@ -18,7 +18,7 @@ jiandu-memory = { version = "0.10.2", path = "../jiandu-memory" }
 rmcp = { workspace = true, features = ["transport-io"] }
 schemars.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 tokio = { workspace = true, features = ["net", "signal"] }
 
 [dev-dependencies]

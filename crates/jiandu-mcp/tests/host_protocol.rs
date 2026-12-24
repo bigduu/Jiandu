@@ -29,6 +29,7 @@ fn host_pipe_keeps_root_and_project_authority_out_of_arguments() {
         json!({"method":"rebuild_scope","project":"alpha","args":["project","alpha"]}),
         json!({"method":"query_project_sources_read_only","project":"alpha","args":["hello"]}),
         json!({"method":"tools/call","args":[]}),
+        json!(["alpha", null, "learning_capabilities", []]),
     ];
     let input = frames.iter().map(|v| format!("{v}\n")).collect::<String>();
     let output = run(input.as_bytes());
@@ -40,7 +41,7 @@ fn host_pipe_keeps_root_and_project_authority_out_of_arguments() {
     assert_eq!(replies.len(), frames.len());
     assert!(replies[0]["ok"].is_string());
     assert_eq!(replies[2]["ok"], "hello\n简牍");
-    for i in [1, 3, 4, 5, 8] {
+    for i in [1, 3, 4, 5, 8, 9] {
         assert_eq!(replies[i]["kind"], "InvalidInput");
     }
     assert_eq!(replies[7]["ok"]["items"], json!([]), "{replies:?}");
@@ -72,8 +73,12 @@ impl Host {
     }
 
     fn call(&mut self, method: &str, args: Value) -> Value {
-        use std::io::BufRead;
         let request = json!({"project":"app","method":method,"args":args});
+        self.raw(&request.to_string())
+    }
+
+    fn raw(&mut self, request: &str) -> Value {
+        use std::io::BufRead;
         writeln!(self.child.stdin.as_mut().unwrap(), "{request}").unwrap();
         let mut reply = String::new();
         self.replies.read_line(&mut reply).unwrap();
@@ -86,6 +91,143 @@ impl Drop for Host {
         self.child.stdin.take();
         self.child.wait().unwrap();
     }
+}
+
+fn confirmed_lesson(host: &mut Host) -> Value {
+    let proposal = host.call("reflect_guarded", json!(["project", "s1", {
+        "kind":"lesson","title":"Import","content":"Check for missing columns","triggers":["import"]
+    }]));
+    let id = &proposal["ok"]["id"];
+    let generation = &proposal["ok"]["generation"];
+    let confirm = json!(["project", id, generation, "publish", "confirmed"]);
+    let active = host.call("record_feedback_guarded", confirm);
+    assert_eq!(active["ok"]["status"], "active");
+    active["ok"].clone()
+}
+
+#[test]
+fn validation_counts_independent_checks_and_failure_survives_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = Host::start(root.path());
+    assert_eq!(
+        host.call("learning_capabilities", json!([]))["ok"]["lesson_validation"],
+        1
+    );
+    let active = confirmed_lesson(&mut host);
+    let id = &active["id"];
+    let generation = &active["generation"];
+    let read = json!(["project", id, generation]);
+    let check = |n: u32, kind: &str, passed: bool| {
+        json!(["project", id, generation, {
+            "case_id":format!("{n:064x}"), "kind":kind, "passed":passed
+        }])
+    };
+    let pass = check(1, "positive", true);
+    assert_eq!(
+        host.call("lesson_validation", read.clone())["kind"],
+        "InvalidInput"
+    );
+    assert_eq!(
+        host.call("record_lesson_check", pass.clone())["kind"],
+        "InvalidInput"
+    );
+    let examples = json!(["project", id, generation, {
+        "positive":[["import"]], "negative":[["font"]]
+    }]);
+    assert_eq!(
+        host.call("set_lesson_examples", examples.clone())["ok"],
+        true
+    );
+    let grade = |tier: &str, p: usize, n: usize, r: usize| {
+        json!({"ok":{
+            "tier":tier, "positive":p, "negative":n, "regression":r
+        }})
+    };
+    assert_eq!(
+        host.call("lesson_validation", read.clone()),
+        grade("candidate", 0, 0, 0)
+    );
+    for (input, expected) in [
+        (pass.clone(), grade("candidate", 1, 0, 0)),
+        (pass.clone(), grade("candidate", 1, 0, 0)),
+        (check(1, "negative", true), grade("candidate", 1, 0, 0)),
+        (check(2, "negative", true), grade("candidate", 1, 1, 0)),
+        (check(3, "regression", true), grade("verified", 1, 1, 1)),
+        (check(4, "negative", true), grade("verified", 1, 2, 1)),
+        (check(5, "positive", true), grade("skill_ready", 2, 2, 1)),
+    ] {
+        assert_eq!(host.call("record_lesson_check", input), expected);
+    }
+    drop(host);
+    let mut host = Host::start(root.path());
+    assert_eq!(
+        host.call("set_lesson_examples", examples.clone())["ok"],
+        true
+    );
+    assert_eq!(
+        host.call("lesson_validation", read.clone()),
+        grade("skill_ready", 2, 2, 1)
+    );
+    let blocked = grade("blocked", 1, 2, 1);
+    assert_eq!(
+        host.call("record_lesson_check", check(1, "positive", false)),
+        blocked
+    );
+    drop(host);
+    let mut host = Host::start(root.path());
+    assert_eq!(
+        host.call("read_lesson", json!(["project", id]))["ok"],
+        active
+    );
+    let alias = host.call(
+        "update_lesson_aliases",
+        json!(["project", id, generation, ["csv"]]),
+    );
+    assert_eq!(&alias["ok"]["generation"], generation);
+    assert_eq!(host.call("set_lesson_examples", examples)["ok"], true);
+    assert_eq!(host.call("record_lesson_check", pass), blocked);
+    assert_eq!(host.call("lesson_validation", read), blocked);
+}
+
+#[test]
+fn malformed_checks_never_count_or_block() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = Host::start(root.path());
+    let active = confirmed_lesson(&mut host);
+    let id = &active["id"];
+    let token = &active["generation"];
+    let examples = json!(["project", id, token, {
+        "positive":[["import"]], "negative":[["font"]]
+    }]);
+    assert_eq!(host.call("set_lesson_examples", examples)["ok"], true);
+    let hash = "f".repeat(64);
+    for check in [
+        json!([hash, "positive", true]),
+        json!({"case_id":hash, "kind":"positive"}),
+        json!({"case_id":hash, "kind":"positive", "passed":1}),
+        json!({"case_id":hash, "kind":"positive", "passed":false, "output":"secret"}),
+        json!({"case_id":hash, "kind":"unknown", "passed":true}),
+        json!({"case_id":hash, "kind":{"positive":null}, "passed":true}),
+        json!({"case_id":"a".repeat(63), "kind":"positive", "passed":true}),
+        json!({"case_id":"a".repeat(65), "kind":"positive", "passed":true}),
+        json!({"case_id":"A".repeat(64), "kind":"positive", "passed":true}),
+        json!({"case_id":"g".repeat(64), "kind":"positive", "passed":true}),
+    ] {
+        let args = json!(["project", id, token, check]);
+        assert_eq!(
+            host.call("record_lesson_check", args)["kind"],
+            "InvalidInput"
+        );
+    }
+    let request = format!(
+        r#"{{"method":"record_lesson_check","project":"app","args":["project",{id},{token},{{"case_id":"{hash}","kind":"positive","passed":false,"passed":true}}]}}"#
+    );
+    assert_eq!(host.raw(&request)["kind"], "InvalidInput");
+    let result = host.call("lesson_validation", json!(["project", id, token]));
+    assert_eq!(
+        result["ok"],
+        json!({"tier":"candidate","positive":0,"negative":0,"regression":0})
+    );
 }
 
 #[test]

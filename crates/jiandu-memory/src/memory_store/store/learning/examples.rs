@@ -1,5 +1,7 @@
 use super::*;
 use crate::memory_store::MAX_RETRIEVAL_TERM_CHARS;
+use tokio::io::AsyncReadExt;
+use validation::ValidationEvidence;
 
 type Examples = Vec<Vec<String>>;
 
@@ -45,9 +47,12 @@ impl TryFrom<BTreeMap<String, Examples>> for LessonExamples {
 }
 
 #[derive(Serialize, Deserialize)]
-struct StoredExamples {
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredExamples {
     generation: String,
     examples: LessonExamples,
+    #[serde(default)]
+    pub(super) validation: ValidationEvidence,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -94,21 +99,34 @@ impl MemoryStore {
             .join(format!("{id}.json"))
     }
 
-    async fn current_examples(
+    pub(super) async fn current_examples(
         &self,
         scope: MemoryScope,
         key: Option<&str>,
         id: &str,
         generation: &str,
-    ) -> io::Result<Option<LessonExamples>> {
-        let stored =
-            match fs::read(self.examples_path(scope, key, id)).await {
-                Ok(bytes) => Some(serde_json::from_slice::<StoredExamples>(&bytes).map_err(
-                    |_| io::Error::new(io::ErrorKind::InvalidData, "invalid lesson examples"),
-                )?),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(e) => return Err(e),
-            };
+    ) -> io::Result<Option<StoredExamples>> {
+        let stored = match fs::File::open(self.examples_path(scope, key, id)).await {
+            Ok(file) => {
+                // Allow all 192 escaped terms plus a full validation history.
+                const LIMIT: u64 = 256 * 1024;
+                let mut bytes = Vec::new();
+                file.take(LIMIT + 1).read_to_end(&mut bytes).await?;
+                if bytes.len() as u64 > LIMIT {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "oversized lesson examples",
+                    ));
+                }
+                Some(
+                    serde_json::from_slice::<StoredExamples>(&bytes).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "invalid lesson examples")
+                    })?,
+                )
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
         let doc = self
             .get_memory_at_locator(scope, key, id)
             .await?
@@ -121,9 +139,7 @@ impl MemoryStore {
         {
             return Err(invalid("inactive, unconfirmed or stale lesson"));
         }
-        Ok(stored
-            .filter(|row| row.generation == generation)
-            .map(|row| row.examples))
+        Ok(stored.filter(|row| row.generation == generation))
     }
 
     pub async fn set_lesson_examples(
@@ -137,7 +153,7 @@ impl MemoryStore {
         let id = validate_memory_id(id)?;
         let _guard = self.acquire_scope_write_guard(scope, key).await?;
         if let Some(current) = self.current_examples(scope, key, id, generation).await? {
-            if current != examples {
+            if current.examples != examples {
                 return Err(invalid("lesson examples already assigned"));
             }
         } else {
@@ -146,6 +162,7 @@ impl MemoryStore {
                 &StoredExamples {
                     generation: generation.to_owned(),
                     examples,
+                    validation: ValidationEvidence::default(),
                 },
             )
             .await?;
@@ -168,12 +185,12 @@ impl MemoryStore {
         Ok(self
             .current_examples(scope, key, id, generation)
             .await?
-            .map_or(LessonApplicability::Unknown, |examples| {
-                examples.classify(query)
+            .map_or(LessonApplicability::Unknown, |row| {
+                row.examples.classify(query)
             }))
     }
 
-    fn examples_key(&self, scope: MemoryScope) -> io::Result<Option<&str>> {
+    pub(super) fn examples_key(&self, scope: MemoryScope) -> io::Result<Option<&str>> {
         if !matches!(scope, MemoryScope::Project | MemoryScope::Section) {
             return Err(invalid("lesson examples require project or section scope"));
         }

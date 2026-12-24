@@ -27,6 +27,13 @@ fn examples(subject: &str) -> LessonExamples {
     .unwrap()
 }
 
+fn check(n: usize, kind: &str, passed: bool) -> LessonCheck {
+    serde_json::from_value(json!({
+        "case_id": format!("{n:064x}"), "kind":kind, "passed":passed
+    }))
+    .unwrap()
+}
+
 #[tokio::test]
 async fn examples_require_exact_scope_generation_and_explicit_confirmation() {
     let dir = tempfile::tempdir().unwrap();
@@ -48,6 +55,12 @@ async fn examples_require_exact_scope_generation_and_explicit_confirmation() {
     );
     assert!(
         store
+            .lesson_validation(Section, id, row.token())
+            .await
+            .is_err()
+    );
+    assert!(
+        store
             .set_lesson_examples(Section, id, row.token(), examples("pad"))
             .await
             .is_err()
@@ -56,6 +69,12 @@ async fn examples_require_exact_scope_generation_and_explicit_confirmation() {
         .record_feedback_guarded(Section, id, row.token(), "user", Confirmed)
         .await
         .unwrap();
+    let other = MemoryStore::new(dir.path()).for_section(&project, &section);
+    let (pad, trim) = tokio::join!(
+        store.set_lesson_examples(Section, id, row.token(), examples("pad")),
+        other.set_lesson_examples(Section, id, row.token(), examples("trim"))
+    );
+    assert_ne!(pad.is_ok(), trim.is_ok());
     for (other, scope, token) in [
         (store.clone(), Section, "wrong"),
         (store.clone(), Project, row.token()),
@@ -85,13 +104,26 @@ async fn examples_require_exact_scope_generation_and_explicit_confirmation() {
                 .await
                 .is_err()
         );
+        assert!(other.lesson_validation(scope, id, token).await.is_err());
+        assert!(
+            other
+                .record_lesson_check(scope, id, token, check(1, "positive", true))
+                .await
+                .is_err()
+        );
     }
-    let other = MemoryStore::new(dir.path()).for_section(&project, &section);
-    let (pad, trim) = tokio::join!(
-        store.set_lesson_examples(Section, id, row.token(), examples("pad")),
-        other.set_lesson_examples(Section, id, row.token(), examples("trim"))
+    store
+        .record_lesson_check(Section, id, row.token(), check(1, "positive", true))
+        .await
+        .unwrap();
+    assert_eq!(
+        other
+            .lesson_validation(Section, id, row.token())
+            .await
+            .unwrap()
+            .positive,
+        1
     );
-    assert_ne!(pad.is_ok(), trim.is_ok());
     let winner = if pad.is_ok() { "pad" } else { "trim" };
     let query = format!("ANSWER, {winner}!");
     assert_eq!(
@@ -117,11 +149,159 @@ async fn examples_require_exact_scope_generation_and_explicit_confirmation() {
     let retired = store.read_lesson(Section, id).await.unwrap();
     assert!(
         store
+            .lesson_validation(Section, id, row.token())
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .lesson_validation(Section, id, retired.token())
+            .await
+            .is_err()
+    );
+    assert!(
+        store
             .forget_lesson_guarded(Section, id, retired.token())
             .await
             .unwrap()
     );
     assert!(!path.exists());
+    assert!(
+        other
+            .record_lesson_check(Section, id, row.token(), check(2, "negative", true))
+            .await
+            .is_err()
+    );
+    assert!(!path.exists());
+}
+
+async fn confirmed_project(dir: &std::path::Path) -> (MemoryStore, Reflection) {
+    let store = MemoryStore::new(dir).for_project(&ProjectId::parse("app").unwrap());
+    let row = store
+        .reflect_guarded(Project, "origin", claim())
+        .await
+        .unwrap();
+    store
+        .record_feedback_guarded(Project, &row.id, row.token(), "user", Confirmed)
+        .await
+        .unwrap();
+    store
+        .set_lesson_examples(Project, &row.id, row.token(), examples("pad"))
+        .await
+        .unwrap();
+    (store, row)
+}
+
+#[tokio::test]
+async fn concurrent_checks_cannot_restore_a_withdrawn_or_blocked_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, row) = confirmed_project(dir.path()).await;
+    let b = MemoryStore::new(dir.path()).for_project(&ProjectId::parse("app").unwrap());
+    let id = &row.id;
+    let token = row.token();
+    let (p, n) = tokio::join!(
+        a.record_lesson_check(Project, id, token, check(1, "positive", true)),
+        b.record_lesson_check(Project, id, token, check(2, "negative", true))
+    );
+    p.unwrap();
+    n.unwrap();
+    let grade = a
+        .record_lesson_check(Project, id, token, check(3, "regression", true))
+        .await
+        .unwrap();
+    assert_eq!(grade.tier, LessonTier::Verified);
+    let (pass, fail) = tokio::join!(
+        a.record_lesson_check(Project, id, token, check(4, "positive", true)),
+        b.record_lesson_check(Project, id, token, check(4, "positive", false))
+    );
+    pass.unwrap();
+    assert_eq!(fail.unwrap().tier, LessonTier::Blocked);
+    assert_eq!(
+        a.lesson_validation(Project, id, token).await.unwrap().tier,
+        LessonTier::Blocked
+    );
+    let (withdrawal, late) = tokio::join!(
+        a.record_feedback_guarded(Project, id, token, "correct", Corrected),
+        b.record_lesson_check(Project, id, token, check(5, "negative", true))
+    );
+    if let Ok(grade) = late {
+        assert_eq!(grade.tier, LessonTier::Blocked);
+    }
+    let withdrawn = withdrawal.unwrap();
+    assert!(a.lesson_validation(Project, id, token).await.is_err());
+    let fresh = b
+        .record_feedback_guarded(Project, id, withdrawn.token(), "review", Confirmed)
+        .await
+        .unwrap();
+    assert!(
+        a.lesson_validation(Project, id, fresh.token())
+            .await
+            .is_err()
+    );
+    a.set_lesson_examples(Project, id, fresh.token(), examples("trim"))
+        .await
+        .unwrap();
+    assert!(
+        b.record_lesson_check(Project, id, token, check(9, "negative", false))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        a.lesson_validation(Project, id, fresh.token())
+            .await
+            .unwrap(),
+        LessonValidation {
+            tier: LessonTier::Candidate,
+            positive: 0,
+            negative: 0,
+            regression: 0
+        }
+    );
+}
+
+#[tokio::test]
+async fn legacy_examples_start_ungraded_and_invalid_history_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, row) = confirmed_project(dir.path()).await;
+    let path = store.examples_path(Project, Some("app"), &row.id);
+    let mut state = json!({"generation":row.token(), "examples":examples("pad")});
+    fs::write(&path, state.to_string()).await.unwrap();
+    let read = || store.lesson_validation(Project, &row.id, row.token());
+    assert_eq!(read().await.unwrap().tier, LessonTier::Candidate);
+    let case = json!({"case_id":"a".repeat(64), "kind":"positive"});
+    for invalid in [
+        json!({"passes":[case, case], "blocked":false}),
+        json!({"passes":[], "blocked":false, "tier":"skill_ready"}),
+        json!({"passes":[]}),
+        json!({"passes":[{"case_id":"bad","kind":"positive"}], "blocked":false}),
+    ] {
+        state["validation"] = invalid;
+        fs::write(&path, state.to_string()).await.unwrap();
+        assert_eq!(read().await.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+    fs::write(&path, vec![b' '; 256 * 1024 + 1]).await.unwrap();
+    assert_eq!(read().await.unwrap_err().kind(), io::ErrorKind::InvalidData);
+}
+
+#[tokio::test]
+async fn full_validation_history_accepts_a_new_failure_without_evicting_passes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, row) = confirmed_project(dir.path()).await;
+    let record = |n, passed| {
+        store.record_lesson_check(Project, &row.id, row.token(), check(n, "positive", passed))
+    };
+    for n in 0..256 {
+        record(n, true).await.unwrap();
+    }
+    assert_eq!(record(0, true).await.unwrap().positive, 256);
+    assert_eq!(
+        record(256, true).await.unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    let grade = record(256, false).await.unwrap();
+    assert_eq!(grade.tier, LessonTier::Blocked);
+    assert_eq!(grade.positive, 256);
+    assert_eq!(record(256, true).await.unwrap(), grade);
 }
 
 #[test]

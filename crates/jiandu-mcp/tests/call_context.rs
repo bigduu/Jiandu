@@ -661,6 +661,19 @@ fn section_context_switches_without_moving_or_sharing_memory() {
 }
 
 #[test]
+fn model_tools_cannot_grade_lessons() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut client = StdioClient::start(directory.path(), &["--project-id", "app"]);
+    let tools = client.submit("tools/list", json!({}));
+    let advertised = client.receive(tools).to_string();
+    for action in ["record_lesson_check", "lesson_validation"] {
+        assert!(!advertised.contains(action));
+        let response = client.call(json!({"action":action, "scope":"project"}), None);
+        assert_eq!(response["isError"], true, "{response}");
+    }
+}
+
+#[test]
 fn section_hint_is_nonblocking_for_existing_stdio_clients() {
     let directory = tempfile::tempdir().expect("tempdir");
     let mut client = StdioClient::start(
